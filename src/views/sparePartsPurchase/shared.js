@@ -112,20 +112,26 @@ export function batchAmount(lines, shippingCost, qtyOf = l => l.shippedQty) {
 // ── Creating a Zoho item (New Products, and "Create in Zoho" on the Purchase
 // Order page) — 2026-10-16 ──
 // The pricing formula comes from the server (utils/priceRules PRICE_FORMULAS):
-// per family, per list, [added to the cost, multiplier].
+// per family, per list, [added to the cost, multiplier] — or `fixed` prices
+// that need no cost (SIM trays: $2 on every list, 2026-12-02).
 // The four lists for a cost (null without a cost or a formula).
 export function formulaPricesFor(cost, f) {
+    if (f && f.fixed) return { platinum: f.fixed.platinum, vip: f.fixed.vip, svip: f.fixed.svip, wholesale: f.fixed.wholesale }
     const c = Number(cost)
     if (!(c > 0) || !f) return null
     const at = ([add, times]) => Math.round((c + add) * times * 100) / 100
     return { platinum: at(f.platinum), vip: at(f.vip), svip: at(f.svip), wholesale: at(f.wholesale) }
 }
-// Which formula prices an item — the server's priceRuleFamily: "Service Pack"
-// in the quality or name; else the classification's family; a part the
-// classification calls "other" (or "accessory", 2026-10-20) is still a
-// major part when its name says screen / LCD / digitizer / housing / back
-// cover / battery.
-export function priceFamilyOf({ quality, name, family }) {
+// Which formula prices an item — the server's priceRuleFamily: a SIM tray
+// (Sub-Classification "SIM Tray", or a Small Parts item named SIM (card)
+// tray, never the eject tool); "Service Pack" in the quality or name; else
+// the classification's family; a part the classification calls "other" (or
+// "accessory", 2026-10-20) is still a major part when its name says screen /
+// LCD / digitizer / housing / back cover / battery.
+export function priceFamilyOf({ quality, name, family, classification, subClassification }) {
+    const n = String(name || '')
+    if (String(subClassification || '').trim().toLowerCase() === 'sim tray' ||
+        (String(classification || '').trim().toLowerCase() === 'small parts' && /\bsim\s*(card\s*)?tray\b/i.test(n) && !/\btool\b|eject/i.test(n))) return 'sim-tray'
     const sp = /service pack/i
     if (sp.test(quality || '') || sp.test(name || '')) return 'service-pack'
     if (family && family !== 'other' && family !== 'accessory') return family

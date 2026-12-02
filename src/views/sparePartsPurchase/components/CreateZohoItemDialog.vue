@@ -241,7 +241,7 @@ export default {
         },
         // ── the pricing formula (the server's, as on New Products) ──
         priceFamily() {
-            return priceFamilyOf({ quality: this.form.quality, name: this.form.name, family: (this.options.priceFamilies || {})[this.form.classification] })
+            return priceFamilyOf({ quality: this.form.quality, name: this.form.name, family: (this.options.priceFamilies || {})[this.form.classification], classification: this.form.classification, subClassification: this.form.subClassification })
         },
         formulaPrices() {
             return formulaPricesFor(this.form.cost, (this.options.priceFormulas || {})[this.priceFamily])

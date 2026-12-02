@@ -852,7 +852,7 @@ export default {
         // the service-pack one when the quality / name says "Service Pack"
         priceFamily() {
             const family = this.isOther ? this.priceFamilies[this.createForm.classification] : this.createPart && this.createPart.priceFamily
-            return priceFamilyOf({ quality: this.createForm.quality, name: this.createForm.name, family })
+            return priceFamilyOf({ quality: this.createForm.quality, name: this.createForm.name, family, ...this.createClass })
         },
         // the four lists for the typed cost (null without a cost)
         formulaPrices() {

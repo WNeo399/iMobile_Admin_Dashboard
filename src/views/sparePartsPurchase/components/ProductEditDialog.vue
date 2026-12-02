@@ -324,7 +324,7 @@ export default {
             return !!this.editItem && !!this.model && !this.editForm.compatibleModels.some(m => this.isOpenModel(m))
         },
         editPriceFamily() {
-            return priceFamilyOf({ quality: this.editForm.quality, name: this.editForm.name, family: (this.ctx.priceFamilies || {})[this.editForm.classification] })
+            return priceFamilyOf({ quality: this.editForm.quality, name: this.editForm.name, family: (this.ctx.priceFamilies || {})[this.editForm.classification], classification: this.editForm.classification, subClassification: this.editForm.subClassification })
         },
         editFormula() {
             return formulaPricesFor(this.editForm.cost, (this.ctx.priceFormulas || {})[this.editPriceFamily])
