@@ -40,10 +40,12 @@
                     <template v-if="r.status === 'draft'">
                         <el-button v-if="can('spp:batch:create')" size="mini" icon="el-icon-edit" @click="openDraft(r)">{{ $tp('Edit') }}</el-button>
                         <el-button v-if="r.lineCount" size="mini" icon="el-icon-download" @click="downloadPriceSheet(r)">{{ $tp('Price sheet') }}</el-button>
+                        <el-button v-if="r.lineCount" size="mini" icon="el-icon-document" @click="downloadBatchList(r)">{{ $tp('List') }}</el-button>
                         <el-button v-if="can('spp:batch:create')" size="mini" icon="el-icon-delete" class="spb-del" @click="deleteDraft(r)">{{ $tp('Delete') }}</el-button>
                     </template>
                     <template v-else>
                         <el-button size="mini" icon="el-icon-view" @click="openView(r)">{{ $tp('View') }}</el-button>
+                        <el-button v-if="r.lineCount" size="mini" icon="el-icon-document" @click="downloadBatchList(r)">{{ $tp('List') }}</el-button>
                         <el-button v-if="can('spp:order:receive') && r.status === 'shipped'" size="mini" type="success" plain icon="el-icon-circle-check" @click="openReceive(r)">{{ $tp('Receive') }}</el-button>
                     </template>
                 </div>
@@ -122,12 +124,14 @@
             <el-table-column :label="$tp('Note')" min-width="140" show-overflow-tooltip>
                 <template slot-scope="s">{{ s.row.note || '—' }}</template>
             </el-table-column>
-            <el-table-column :label="$tp('Actions')" width="250" align="center">
+            <el-table-column :label="$tp('Actions')" width="300" align="center">
                 <template slot-scope="s">
                     <template v-if="s.row.status === 'draft'">
                         <el-button v-if="can('spp:batch:create')" type="text" size="mini" icon="el-icon-edit" @click="openDraft(s.row)">{{ $tp('Edit') }}</el-button>
                         <!-- the sheet the purchase team fills the prices in on -->
                         <el-button v-if="s.row.lineCount" type="text" size="mini" icon="el-icon-download" @click="downloadPriceSheet(s.row)">{{ $tp('Price sheet') }}</el-button>
+                        <!-- the batch's lines as a spreadsheet, draft or shipped (2026-12-02) -->
+                        <el-button v-if="s.row.lineCount" type="text" size="mini" icon="el-icon-document" @click="downloadBatchList(s.row)">{{ $tp('List') }}</el-button>
                         <!-- the same discard the draft dialog offers, right from the list (user ask 2026-10-06) -->
                         <el-button v-if="can('spp:batch:create')" type="text" size="mini" icon="el-icon-delete" class="spb-del" @click="deleteDraft(s.row)">{{ $tp('Delete') }}</el-button>
                         <span v-if="!can('spp:batch:create')" class="spb-dim">{{ $tp('Draft') }}</span>
@@ -135,6 +139,7 @@
                     <template v-else>
                         <el-button type="text" size="mini" icon="el-icon-view" @click="openView(s.row)">{{ $tp('View') }}</el-button>
                         <el-button type="text" size="mini" icon="el-icon-printer" @click="print(s.row)">{{ $tp('Print') }}</el-button>
+                        <el-button v-if="s.row.lineCount" type="text" size="mini" icon="el-icon-document" @click="downloadBatchList(s.row)">{{ $tp('List') }}</el-button>
                         <el-button v-if="can('spp:order:receive') && s.row.status === 'shipped'" type="text" size="mini"
                             icon="el-icon-circle-check" class="spb-receive" @click="openReceive(s.row)">{{ $tp('Receive') }}</el-button>
                     </template>
@@ -703,6 +708,7 @@
             </div>
             <span slot="footer">
                 <el-button size="small" icon="el-icon-printer" @click="print(view)">{{ $tp('Print') }}</el-button>
+                <el-button size="small" icon="el-icon-document" @click="downloadBatchList(view)">{{ $tp('Download list') }}</el-button>
                 <el-button size="small" icon="el-icon-collection-tag" :disabled="!labelCount(view)" @click="printAllLabels(view)">
                     {{ $tp('Print labels ({n})', { n: labelCount(view) }) }}</el-button>
                 <el-button v-if="view && can('spp:order:receive') && view.status === 'shipped'" type="success" size="small"
@@ -1415,6 +1421,96 @@ export default {
             const wb = XLSX.utils.book_new()
             XLSX.utils.book_append_sheet(wb, ws, t('Price sheet').replace(/[\\/?*[\]:]/g, ' ').slice(0, 30))
             XLSX.writeFile(wb, `${t('Price sheet')} - ${(tracking || t('Draft batch')).replace(/[\\/?*[\]:]/g, ' ')} - ${date}.xlsx`)
+        },
+        // ── Batch list (user ask 2026-12-02) ───────────────────────
+        // Any batch — draft, shipped, received — as a spreadsheet: the batch's
+        // facts on top, one row per line (order no, SKU, product, who it is
+        // for, supplier, ordered / shipped / received qty, unit price, line
+        // total), then the totals and the shipping cost. A draft's shipped
+        // qty is what was typed so far (blank = not counted yet).
+        downloadBatchList(b) {
+            const lines = (b && b.lines) || []
+            if (!lines.length) { this.$message.info(this.$tp('Nothing to export')); return }
+            const t = k => this.$tp(k)
+            const r2 = n => Math.round(n * 100) / 100
+            const num = v => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
+            const draft = b.status === 'draft'
+            const shippedOf = l => num(l.shippedQty != null ? l.shippedQty : l.qty)
+            const withReceived = !draft && lines.some(l => l.receivedQty != null)
+            const price = `${t('Unit Price')} (¥)`
+            const total = `${t('Line total')} (¥)`
+            const noteOf = l => [
+                l.special ? t('Special Order') + (l.requestedFor ? ` (${l.requestedFor})` : '') : '',
+                l.warranty ? t('Warranty') : '',
+                l.unmatched ? (l.reason === 'over' ? t('Over the ordered quantity') : t('Not in PO')) : ''
+            ].filter(Boolean).join(' · ')
+            const data = lines.map((l, i) => {
+                const q = shippedOf(l)
+                const p = num(l.unitPrice)
+                return {
+                    '#': i + 1,
+                    [t('Order No')]: l.orderNo || '',
+                    'SKU': l.sku || '',
+                    [t('Product')]: l.productName || '',
+                    [t('Category')]: l.category ? t(l.category) : '',
+                    [t('For')]: l.forCustomer || l.customerName || '',
+                    [t('Supplier')]: l.supplier || '',
+                    [t('Ordered Qty')]: num(l.orderQty) == null ? '' : num(l.orderQty),
+                    [t('Shipped Qty')]: q == null ? '' : q,
+                    ...(withReceived ? { [t('Received Qty')]: num(l.receivedQty) == null ? '' : num(l.receivedQty) } : {}),
+                    [price]: p == null ? '' : p,
+                    [total]: p == null || q == null ? '' : r2(p * q),
+                    [t('Note')]: noteOf(l)
+                }
+            })
+            const cols = Object.keys(data[0])
+            const qtySum = lines.reduce((s, l) => s + (shippedOf(l) || 0), 0)
+            const amount = r2(lines.reduce((s, l) => s + (num(l.unitPrice) != null && shippedOf(l) != null ? num(l.unitPrice) * shippedOf(l) : 0), 0))
+            const shipping = num(b.shippingCost) > 0 ? num(b.shippingCost) : 0
+            const foot = (label, qty, value) => { const row = cols.map(() => ''); row[cols.indexOf(t('Product'))] = label; if (qty !== '') row[cols.indexOf(t('Shipped Qty'))] = qty; row[cols.indexOf(total)] = value; return row }
+            const footRows = [foot(t('Total'), qtySum, amount)]
+            if (shipping) footRows.push(foot(t('Shipping cost'), '', shipping), foot(t('Total with shipping'), '', r2(amount + shipping)))
+
+            const name = b.batchNo || t('Draft batch')
+            const pos = b.zoho && b.zoho.pos && b.zoho.pos.length ? b.zoho.pos.map(p => p.number).filter(Boolean).join(', ') : ''
+            const meta = [
+                this.batchLabel(b.status),
+                this.freightLabel(b),
+                `${t('Tracking')} ${b.tracking || '—'}`,
+                `${t('Ship date')} ${fmtDay(b.shippedAt) || '—'}`,
+                b.zohoVendorName ? `${t('Zoho vendor')} ${b.zohoVendorName}` : '',
+                pos ? `${t('Zoho PO')} ${pos}` : '',
+                b.receivedAt ? `${t('Received')} ${fmtDay(b.receivedAt)}${b.receivedBy ? ' (' + b.receivedBy + ')' : ''}` : '',
+                `${t('Created by')} ${b.createdBy || '—'} ${fmtWhen(b.createdAt)}`
+            ].filter(Boolean).join(' · ')
+            const top = [[`${t('Batch list')} — ${name}`], [meta]]
+            if (b.note) top.push([`${t('Note')}: ${b.note}`])
+            const head = top.length + 1 // a blank row, then the table header
+            const ws = XLSX.utils.json_to_sheet(data, { origin: XLSX.utils.encode_cell({ r: head, c: 0 }) })
+            XLSX.utils.sheet_add_aoa(ws, top, { origin: 'A1' })
+            XLSX.utils.sheet_add_aoa(ws, footRows, { origin: XLSX.utils.encode_cell({ r: head + 1 + data.length, c: 0 }) })
+
+            const widths = { '#': 4, 'SKU': 16, [t('Order No')]: 11, [t('Product')]: 60, [t('Category')]: 13, [t('For')]: 14, [t('Supplier')]: 14, [price]: 13, [total]: 14, [t('Note')]: 30 }
+            ws['!cols'] = cols.map(c => ({ wch: widths[c] || 12 }))
+            ws['!merges'] = top.map((_, r) => ({ s: { r, c: 0 }, e: { r, c: cols.length - 1 } }))
+            ws.A1.s = { font: { bold: true, sz: 13 } }
+            for (let r = 1; r < top.length; r++) ws[XLSX.utils.encode_cell({ r, c: 0 })].s = { font: { color: { rgb: '606266' } }, alignment: { wrapText: true } }
+            const headStyle = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '409EFF' } }, alignment: { horizontal: 'center', vertical: 'center' } }
+            const money = new Set([cols.indexOf(price), cols.indexOf(total)])
+            for (let c = 0; c < cols.length; c++) {
+                const h = ws[XLSX.utils.encode_cell({ r: head, c })]
+                if (h) h.s = headStyle
+                for (let r = head + 1; r <= head + data.length + footRows.length; r++) {
+                    const cell = ws[XLSX.utils.encode_cell({ r, c })]
+                    if (!cell) continue
+                    const isFoot = r > head + data.length
+                    cell.s = { ...(money.has(c) && cell.t === 'n' ? { numFmt: '0.00' } : {}), ...(isFoot ? { font: { bold: true } } : {}) }
+                }
+            }
+            const wb = XLSX.utils.book_new()
+            XLSX.utils.book_append_sheet(wb, ws, String(b.batchNo || t('Draft')).replace(/[\\/?*[\]:]/g, ' ').slice(0, 30))
+            const safe = s => String(s).replace(/[\\/?*[\]:"<>|]/g, ' ').replace(/\s+/g, ' ').trim()
+            XLSX.writeFile(wb, safe(`${name}${b.tracking ? ' - ' + b.tracking : ''} - ${fmtDay(b.shippedAt || b.createdAt)}`) + '.xlsx')
         },
         // The sheet back from the purchase team: the prices go onto the lines
         // in the form (a supplier typed on a pending line without one is

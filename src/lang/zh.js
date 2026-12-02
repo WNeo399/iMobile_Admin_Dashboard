@@ -2043,6 +2043,7 @@ export default {
     'Download price sheet': '下载价格表',
     'Upload prices': '上传价格',
     'Price sheet': '价格表',
+    'Batch list': '发货批次清单',
     'Order ID': '订单 ID',
     'required to ship': '发货时必填',
     'to fill': '待填',
