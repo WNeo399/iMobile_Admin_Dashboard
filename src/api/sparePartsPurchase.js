@@ -29,6 +29,10 @@ export function createOrders(lines) {
 export function updateOrder(id, data) {
   return request({ url: `${BASE}/orders/${id}`, method: 'put', data })
 }
+// 空运 ↔ 海运: freight 'sea' | 'air' (2026-12-02)
+export function switchOrderFreight(id, freight) {
+  return request({ url: `${BASE}/orders/${id}/freight`, method: 'post', data: { freight } })
+}
 // { unitPrice, toConfirm?, note? } — with toConfirm the line parks in To Confirm
 export function quoteOrder(id, data) {
   return request({ url: `${BASE}/orders/${id}/quote`, method: 'post', data })

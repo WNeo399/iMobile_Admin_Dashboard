@@ -272,6 +272,10 @@
                                     :command="() => cancel(s.row)" icon="el-icon-circle-close" divided>{{ $tp('Cancel order') }}</el-dropdown-item>
                                 <el-dropdown-item v-if="canEither && (s.row.status === 'shortage' || s.row.status === 'cancelled')"
                                     :command="() => reopen(s.row)" icon="el-icon-refresh-left">{{ $tp('Reopen') }}</el-dropdown-item>
+                                <!-- 空运 ↔ 海运 (2026-12-02) -->
+                                <el-dropdown-item v-if="canSwitchFreight(s.row)" :command="() => switchFreight(s.row)"
+                                    :icon="isSeaLine(s.row) ? 'el-icon-position' : 'el-icon-ship'" divided>
+                                    {{ isSeaLine(s.row) ? $tp('Move to Air Freight') : $tp('Move to Sea Freight') }}</el-dropdown-item>
                                 <!-- sent and received outside the system (user ask 2026-10-13): closes as received, no batch -->
                                 <el-dropdown-item v-if="(can('spp:order:receive') || can('spp:order:complete')) && ['pending', 'toConfirm', 'ordered', 'shortage'].includes(s.row.status)"
                                     :command="() => openComplete(s.row)" icon="el-icon-circle-check" divided>{{ $tp('Mark as completed') }}</el-dropdown-item>
@@ -654,9 +658,10 @@ import { hasPermission } from '@/utils/permission'
 import * as XLSX from 'xlsx-js-style'
 import {
     listOrders, getOrder, updateOrder, quoteOrder, placeOrder, priceOrder, shortageOrder,
-    cancelOrder, reopenOrder, toConfirmOrder, confirmOrder, createOrders, uploadOrderImage, deleteOrderImage, completeOrder
+    cancelOrder, reopenOrder, toConfirmOrder, confirmOrder, createOrders, uploadOrderImage, deleteOrderImage, completeOrder,
+    switchOrderFreight
 } from '@/api/sparePartsPurchase'
-import { STATUS_LIST, STATUS_META, REMAINDER_STATUS, shownStatus, ACTION_LABELS, OPEN_STATUSES, CATEGORIES, REQUESTED_FOR, MAX_IMAGES, awaitsQuote as needsQuote, fmtDay, fmtWhen, yuan, dhlLink, zohoLink, detailText, todayYmd } from './shared'
+import { STATUS_LIST, STATUS_META, REMAINDER_STATUS, shownStatus, ACTION_LABELS, OPEN_STATUSES, CATEGORIES, CHANNELS, REQUESTED_FOR, MAX_IMAGES, awaitsQuote as needsQuote, fmtDay, fmtWhen, yuan, dhlLink, zohoLink, detailText, todayYmd } from './shared'
 
 // The channels with a list of their own, pinned above the category tree and
 // left out of the tree and of 空运 / 海运 (user ask 2026-10-06).
@@ -682,11 +687,18 @@ const BOARD_RECEIVED = 30
 // "Remainder" (user ask 2026-12-02): pending lines split off a short shipment,
 // counted and filtered apart from Pending (the server's status=remainder with
 // splitRemainder=1) and labelled Remainder (shownStatus) — still pending underneath.
-const withRemainder = list => list.reduce((out, s) => (s.value === 'pending' ? [...out, s, REMAINDER_STATUS] : [...out, s]), [])
-// the Status filter: every status + Remainder; the cards leave out Received
-// and Cancelled (user: "not that important" — still in the filter)
+// The other pending lines by age (user ask 2026-12-02): raised more than 7
+// days ago / within the last 7 days (the server's pendingOld / pendingNew).
+const PENDING_OLD = { value: 'pendingOld', label: 'Pending over 7 days', icon: 'el-icon-alarm-clock', color: '#DC2626', bg: '#FEF2F2' }
+const PENDING_NEW = { value: 'pendingNew', label: 'Pending within 7 days', icon: 'el-icon-time', color: '#E6A23C', bg: '#FDF6EC' }
+// the two ages after Pending; Remainder after Ordered (user ask 2026-12-02)
+const withRemainder = list => list.reduce((out, s) => (s.value === 'pending' ? [...out, s, PENDING_OLD, PENDING_NEW]
+    : s.value === 'ordered' ? [...out, s, REMAINDER_STATUS] : [...out, s]), [])
+// the Status filter: every status (Pending = all of them) + the two ages +
+// Remainder; the cards show the two ages instead of Pending and leave out
+// Received and Cancelled (user: "not that important" — still in the filter)
 const STATUS_FILTERS = withRemainder(STATUS_LIST)
-const KPI_LIST = STATUS_FILTERS.filter(s => s.value !== 'received' && s.value !== 'cancelled')
+const KPI_LIST = STATUS_FILTERS.filter(s => !['pending', 'received', 'cancelled'].includes(s.value))
 import { buildSppLineLabelsPdf, buildSpecialOrderLabelPdf, buildSppMixedLabelsPdf, sppLabelFileName, withLabelNames, getLabelOrientation, setLabelOrientation, getLabelSize, setLabelSize, LABEL_SIZES } from '@/utils/sppLabelPdf'
 import { appendOscarLabelsToDoc, appendDispatchLabelsToDoc, isBestSourcingCustomer, getBsLabelSize, setBsLabelSize, BS_LABEL_SIZES } from '@/utils/dispatchItemLabelPdf'
 
@@ -1425,6 +1437,31 @@ export default {
                 this.$message.error(this.msg(e, this.$tp('Failed to update the order')))
             }
         },
+        // ── 空运 ↔ 海运 (user ask 2026-12-02) ──────────────────────
+        // A line still waiting to ship moves to the other kind of batch; the
+        // channels (Special Order, New Product, Warranty) ship by air and stay.
+        isSeaLine(row) {
+            return !!row && row.category === SEA
+        },
+        canSwitchFreight(row) {
+            return this.canEither && ['pending', 'toConfirm', 'ordered', 'shortage'].includes(row.status) &&
+                (this.isSeaLine(row) || !CHANNELS.includes(row.category))
+        },
+        async switchFreight(row) {
+            const toSea = !this.isSeaLine(row)
+            const kind = toSea ? this.$tp('Sea Freight') : this.$tp('Air Freight')
+            try {
+                await this.$confirm(this.$tp('Move {no} to {kind}?', { no: row.orderNo, kind }), { type: 'info', confirmButtonText: this.$tp('Move'), cancelButtonText: this.$tp('Cancel') })
+            } catch (e) { return }
+            try {
+                const r = await switchOrderFreight(row._id, toSea ? 'sea' : 'air')
+                if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                this.$message.success(this.$tp('{no} moved to {kind}', { no: row.orderNo, kind }))
+                this.load()
+            } catch (e) {
+                this.$message.error(this.msg(e, this.$tp('Failed to update the order')))
+            }
+        },
         // ── Inline unit price (ordered lines) ─────────────────────
         canPrice(row) {
             return this.can('spp:order:supply') && row.status === 'ordered'
@@ -1825,7 +1862,7 @@ export default {
 .spp-f-item { display: flex; flex-direction: column; gap: 3px; }
 .spp-f-item label { font-size: 12px; color: #909399; }
 .spp-f-grow { flex: 1; min-width: 160px; }
-.spp-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+.spp-kpis { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
 .spp-kpi { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid #ebeef5; border-radius: 6px; cursor: pointer; transition: box-shadow .15s;
     &:hover { box-shadow: 0 2px 8px rgba(0,0,0,.06); }
     &.active { border-color: #409eff; box-shadow: 0 0 0 1px #409eff inset; }

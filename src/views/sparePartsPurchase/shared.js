@@ -28,7 +28,8 @@ export const ACTION_LABELS = {
     created: 'Created', edited: 'Edited', quoted: 'Quoted', ordered: 'Placed with supplier', shortage: 'Marked shortage',
     cancelled: 'Cancelled', reopened: 'Reopened', shipped: 'Shipped', received: 'Received', unshipped: 'Batch cancelled',
     toConfirm: 'Moved to To Confirm', confirmed: 'Confirmed', unplaced: 'Order batch back to draft',
-    priced: 'Unit price set', photo: 'Photo', completed: 'Marked as completed'
+    priced: 'Unit price set', photo: 'Photo', completed: 'Marked as completed',
+    freight: 'Freight changed'
 }
 export function detailText(d) {
     if (!d || typeof d !== 'object') return String(d)
