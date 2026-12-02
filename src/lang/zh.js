@@ -1360,6 +1360,7 @@ export default {
     'short {n} — the rest becomes a new line': '少发 {n} — 剩余部分将自动生成新订单',
     '{n} short shipment(s): the rest was carried over as new pending line(s)': '{n} 项少发：剩余数量已自动生成新的待处理订单',
     'Remainder of a short shipment': '少发订单的剩余部分',
+    'Remainder': '少发剩余',
     // purchase categories = the register classifications + two channels
     'Screen': '屏幕',
     'MacBook Screen': 'MacBook 屏幕',

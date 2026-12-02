@@ -15,6 +15,14 @@ export const STATUS_LIST = [
     { value: 'cancelled', label: 'Cancelled', icon: 'el-icon-circle-close', color: '#909399', bg: '#F4F4F5' }
 ]
 export const STATUS_META = STATUS_LIST.reduce((m, s) => ((m[s.value] = s), m), {})
+// "Remainder" (user ask 2026-12-02): a PENDING line split off a short shipment
+// (splitFrom = the original SP no) shows as Remainder — its own card, filter
+// value and status label. Underneath it is still pending: every action that
+// checks row.status keeps working on it as before.
+export const REMAINDER_STATUS = { value: 'remainder', label: 'Remainder', icon: 'el-icon-share', color: '#C2410C', bg: '#FFF1E6' }
+STATUS_META.remainder = REMAINDER_STATUS
+// the status a line is SHOWN with (labels, colours) — never for logic
+export const shownStatus = r => (r && r.status === 'pending' && r.splitFrom ? 'remainder' : r && r.status)
 // A line's history: what each action reads as, and its details as text
 export const ACTION_LABELS = {
     created: 'Created', edited: 'Edited', quoted: 'Quoted', ordered: 'Placed with supplier', shortage: 'Marked shortage',

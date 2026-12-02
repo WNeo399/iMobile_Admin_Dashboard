@@ -82,7 +82,7 @@
                     <label>{{ $tp('Status') }}</label>
                     <el-select v-model="activeStatus" size="small" :placeholder="$tp('All statuses')" clearable
                         style="width:150px" @change="onStatusChange">
-                        <el-option v-for="s in STATUS_LIST" :key="s.value" :label="$tp(s.label)" :value="s.value" />
+                        <el-option v-for="s in STATUS_FILTERS" :key="s.value" :label="$tp(s.label)" :value="s.value" />
                     </el-select>
                 </div>
                 <div v-if="!isMobile || mFilters" class="spp-f-item">
@@ -103,9 +103,10 @@
                 <el-button v-if="!isMobile || mFilters" size="small" @click="resetFilters">{{ $tp('Reset') }}</el-button>
             </div>
 
-            <!-- Status cards double as the status filter. -->
+            <!-- Status cards double as the status filter (no Received / Cancelled
+                 cards since 2026-12-02 — the filter above still has them). -->
             <div class="spp-kpis">
-                <div v-for="s in STATUS_LIST" :key="s.value" class="spp-kpi" :class="{ active: activeStatus === s.value }"
+                <div v-for="s in KPI_LIST" :key="s.value" class="spp-kpi" :class="{ active: activeStatus === s.value }"
                     @click="toggleStatus(s.value)">
                     <div class="spp-kpi-icon" :style="{ background: s.bg, color: s.color }"><i :class="s.icon" /></div>
                     <div class="spp-kpi-body">
@@ -226,7 +227,7 @@
                 </el-table-column>
                 <el-table-column :label="$tp('Status')" :width="compact ? 84 : 92" align="center">
                     <template slot-scope="s">
-                        <span class="spp-status" :style="statusStyle(s.row.status)">{{ statusLabel(s.row.status) }}</span>
+                        <span class="spp-status" :style="statusStyle(shownStatus(s.row))">{{ statusLabel(shownStatus(s.row)) }}</span>
                     </template>
                 </el-table-column>
                 <el-table-column :label="$tp('Actions')" align="center" :width="compact ? 124 : 176" fixed="right">
@@ -525,7 +526,7 @@
                         <span v-else>{{ catLabel(detail.category) }}</span>
                     </el-descriptions-item>
                     <el-descriptions-item :label="$tp('Status')">
-                        <span class="spp-status" :style="statusStyle(detail.status)">{{ statusLabel(detail.status) }}</span>
+                        <span class="spp-status" :style="statusStyle(shownStatus(detail))">{{ statusLabel(shownStatus(detail)) }}</span>
                     </el-descriptions-item>
                     <el-descriptions-item v-if="detail.status === 'toConfirm'" :label="$tp('Needs confirming')" :span="2">
                         <span class="spp-confirm">{{ detail.confirmNote || '—' }}</span>
@@ -655,7 +656,7 @@ import {
     listOrders, getOrder, updateOrder, quoteOrder, placeOrder, priceOrder, shortageOrder,
     cancelOrder, reopenOrder, toConfirmOrder, confirmOrder, createOrders, uploadOrderImage, deleteOrderImage, completeOrder
 } from '@/api/sparePartsPurchase'
-import { STATUS_LIST, STATUS_META, ACTION_LABELS, OPEN_STATUSES, CATEGORIES, REQUESTED_FOR, MAX_IMAGES, awaitsQuote as needsQuote, fmtDay, fmtWhen, yuan, dhlLink, zohoLink, detailText, todayYmd } from './shared'
+import { STATUS_LIST, STATUS_META, REMAINDER_STATUS, shownStatus, ACTION_LABELS, OPEN_STATUSES, CATEGORIES, REQUESTED_FOR, MAX_IMAGES, awaitsQuote as needsQuote, fmtDay, fmtWhen, yuan, dhlLink, zohoLink, detailText, todayYmd } from './shared'
 
 // The channels with a list of their own, pinned above the category tree and
 // left out of the tree and of 空运 / 海运 (user ask 2026-10-06).
@@ -678,6 +679,14 @@ const blankNew = (category) => ({ category, productName: '', orderQty: 1, note: 
 // The board shows every open line and the latest received ones.
 const BOARD_OPEN = 200
 const BOARD_RECEIVED = 30
+// "Remainder" (user ask 2026-12-02): pending lines split off a short shipment,
+// counted and filtered apart from Pending (the server's status=remainder with
+// splitRemainder=1) and labelled Remainder (shownStatus) — still pending underneath.
+const withRemainder = list => list.reduce((out, s) => (s.value === 'pending' ? [...out, s, REMAINDER_STATUS] : [...out, s]), [])
+// the Status filter: every status + Remainder; the cards leave out Received
+// and Cancelled (user: "not that important" — still in the filter)
+const STATUS_FILTERS = withRemainder(STATUS_LIST)
+const KPI_LIST = STATUS_FILTERS.filter(s => s.value !== 'received' && s.value !== 'cancelled')
 import { buildSppLineLabelsPdf, buildSpecialOrderLabelPdf, buildSppMixedLabelsPdf, sppLabelFileName, withLabelNames, getLabelOrientation, setLabelOrientation, getLabelSize, setLabelSize, LABEL_SIZES } from '@/utils/sppLabelPdf'
 import { appendOscarLabelsToDoc, appendDispatchLabelsToDoc, isBestSourcingCustomer, getBsLabelSize, setBsLabelSize, BS_LABEL_SIZES } from '@/utils/dispatchItemLabelPdf'
 
@@ -694,6 +703,8 @@ export default {
     data() {
         return {
             STATUS_LIST,
+            STATUS_FILTERS,
+            KPI_LIST,
             rows: [],
             total: 0,
             page: 1,
@@ -936,6 +947,10 @@ export default {
         specialBy(row) {
             return row.category === 'Special Order' && row.source !== 'tencent' ? row.createdBy || '' : ''
         },
+        // the status a row is shown with — Remainder for a short-shipment remainder
+        shownStatus(r) {
+            return shownStatus(r)
+        },
         statusLabel(v) {
             const m = STATUS_META[v]
             return m ? this.$tp(m.label) : v
@@ -967,6 +982,8 @@ export default {
                     pageSize: this.pageSize,
                     ...this.listFilter(),
                     status: this.activeStatus || undefined,
+                    // Pending and Remainder counted / filtered apart
+                    splitRemainder: 1,
                     supplier: this.activeSupplier || undefined,
                     open: (!this.activeStatus && this.openOnly) ? 1 : undefined,
                     search: this.search || undefined
@@ -999,8 +1016,8 @@ export default {
             this.loading = true
             try {
                 const [open, done] = await Promise.all([
-                    listOrders({ category, open: 1, page: 1, pageSize: BOARD_OPEN, sort: 'oldest' }),
-                    listOrders({ category, status: 'received', page: 1, pageSize: BOARD_RECEIVED, sort: 'received' })
+                    listOrders({ category, open: 1, page: 1, pageSize: BOARD_OPEN, sort: 'oldest', splitRemainder: 1 }),
+                    listOrders({ category, status: 'received', page: 1, pageSize: BOARD_RECEIVED, sort: 'received', splitRemainder: 1 })
                 ])
                 for (const r of [open, done]) if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 if (category !== this.activeCategory) return
@@ -1234,6 +1251,7 @@ export default {
                 const base = {
                     ...this.listFilter(),
                     status: this.activeStatus || undefined,
+                    splitRemainder: 1,
                     supplier: this.activeSupplier || undefined,
                     open: (!this.activeStatus && this.openOnly) ? 1 : undefined,
                     search: this.search || undefined,
@@ -1257,7 +1275,7 @@ export default {
                     [t('Qty')]: r.orderQty,
                     [t('Unit Price')]: r.unitPrice != null ? r.unitPrice : (r.quotedPrice != null ? r.quotedPrice : ''),
                     [t('Supplier')]: r.supplier || '',
-                    [t('Status')]: this.statusLabel(r.status),
+                    [t('Status')]: this.statusLabel(shownStatus(r)),
                     [t('Ordered')]: fmtWhen(r.orderedAt) === '—' ? '' : fmtWhen(r.orderedAt),
                     [t('Shipped Qty')]: r.shippedQty != null ? r.shippedQty : '',
                     [t('Batch')]: r.batchNo || '',
@@ -1807,7 +1825,7 @@ export default {
 .spp-f-item { display: flex; flex-direction: column; gap: 3px; }
 .spp-f-item label { font-size: 12px; color: #909399; }
 .spp-f-grow { flex: 1; min-width: 160px; }
-.spp-kpis { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+.spp-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
 .spp-kpi { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid #ebeef5; border-radius: 6px; cursor: pointer; transition: box-shadow .15s;
     &:hover { box-shadow: 0 2px 8px rgba(0,0,0,.06); }
     &.active { border-color: #409eff; box-shadow: 0 0 0 1px #409eff inset; }
