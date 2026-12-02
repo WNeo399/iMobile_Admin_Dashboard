@@ -107,7 +107,7 @@
                  cards since 2026-12-02 — the filter above still has them). -->
             <div class="spp-kpis">
                 <div v-for="s in KPI_LIST" :key="s.value" class="spp-kpi" :class="{ active: activeStatus === s.value }"
-                    @click="toggleStatus(s.value)">
+                    :title="s.hint ? $tp(s.hint) : ''" @click="toggleStatus(s.value)">
                     <div class="spp-kpi-icon" :style="{ background: s.bg, color: s.color }"><i :class="s.icon" /></div>
                     <div class="spp-kpi-body">
                         <div class="spp-kpi-label">{{ $tp(s.label) }}</div>
@@ -598,7 +598,7 @@
                         <span class="spp-hist-when">{{ fmtWhen(h.at) }}</span>
                         <span class="spp-hist-action">{{ actionLabel(h.action) }}</span>
                         <span v-if="h.by" class="spp-sub">{{ h.by }}</span>
-                        <span v-if="h.detail" class="spp-sub">{{ detailText(h.detail) }}</span>
+                        <span v-if="h.detail" :class="['spp-sub', { 'spp-hist-split': isSplitEntry(h) }]">{{ histText(h) }}</span>
                     </div>
                 </div>
             </div>
@@ -689,10 +689,12 @@ const BOARD_RECEIVED = 30
 // splitRemainder=1) and labelled Remainder (shownStatus) — still pending underneath.
 // The other pending lines by age (user ask 2026-12-02): raised more than 7
 // days ago / within the last 7 days (the server's pendingOld / pendingNew).
-const PENDING_OLD = { value: 'pendingOld', label: 'Pending over 7 days', icon: 'el-icon-alarm-clock', color: '#DC2626', bg: '#FEF2F2' }
-const PENDING_NEW = { value: 'pendingNew', label: 'Pending within 7 days', icon: 'el-icon-time', color: '#E6A23C', bg: '#FDF6EC' }
+// Named Overdue / Pending (user ask 2026-12-02); the Status filter's "every
+// pending line" option reads "All pending" so the two don't clash.
+const PENDING_OLD = { value: 'pendingOld', label: 'Overdue', hint: 'Pending lines raised more than 7 days ago', icon: 'el-icon-alarm-clock', color: '#DC2626', bg: '#FEF2F2' }
+const PENDING_NEW = { value: 'pendingNew', label: 'Pending', hint: 'Pending lines raised in the last 7 days', icon: 'el-icon-time', color: '#E6A23C', bg: '#FDF6EC' }
 // the two ages after Pending; Remainder after Ordered (user ask 2026-12-02)
-const withRemainder = list => list.reduce((out, s) => (s.value === 'pending' ? [...out, s, PENDING_OLD, PENDING_NEW]
+const withRemainder = list => list.reduce((out, s) => (s.value === 'pending' ? [...out, { ...s, label: 'All pending' }, PENDING_OLD, PENDING_NEW]
     : s.value === 'ordered' ? [...out, s, REMAINDER_STATUS] : [...out, s]), [])
 // the Status filter: every status (Pending = all of them) + the two ages +
 // Remainder; the cards show the two ages instead of Pending and leave out
@@ -973,6 +975,19 @@ export default {
         },
         actionLabel(a) {
             return this.$tp(ACTION_LABELS[a] || a)
+        },
+        // A remainder's first entry (user ask 2026-12-02): the original line's
+        // ordered and shipped quantity, the batch, and what was carried over.
+        isSplitEntry(h) {
+            return !!h && h.action === 'created' && !!h.detail && !!h.detail.splitFrom && h.detail.originalOrderQty != null
+        },
+        histText(h) {
+            const d = h.detail || {}
+            if (!this.isSplitEntry(h)) return detailText(d)
+            const p = { from: d.splitFrom, ordered: d.originalOrderQty, shipped: d.shippedQty, batch: d.batchNo, left: d.orderQty }
+            return d.batchNo
+                ? this.$tp('Remainder of {from}: ordered {ordered}, shipped {shipped} on {batch}, {left} left', p)
+                : this.$tp('Remainder of {from}: ordered {ordered}, shipped {shipped}, {left} left', p)
         },
         msg(e, fallback) {
             return (e && (e.message || (e.response && e.response.data && e.response.data.message))) || fallback
@@ -2020,6 +2035,7 @@ export default {
 .spp-zoho-btn { margin-left: 8px; padding: 4px 8px; }
 .spp-detail-label { font-size: 12px; color: #909399; margin-bottom: 4px; }
 .spp-history { margin-top: 12px; }
+.spp-hist-split { color: #C2410C; font-weight: 500; }
 .spp-hist-row { display: flex; gap: 8px; font-size: 12px; padding: 3px 0; border-bottom: 1px dashed #f0f0f0; }
 .spp-hist-when { color: #909399; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .spp-hist-action { color: #303133; }
