@@ -21,8 +21,20 @@ export const STATUS_META = STATUS_LIST.reduce((m, s) => ((m[s.value] = s), m), {
 // checks row.status keeps working on it as before.
 export const REMAINDER_STATUS = { value: 'remainder', label: 'Remainder', icon: 'el-icon-share', color: '#C2410C', bg: '#FFF1E6' }
 STATUS_META.remainder = REMAINDER_STATUS
-// the status a line is SHOWN with (labels, colours) — never for logic
-export const shownStatus = r => (r && r.status === 'pending' && r.splitFrom ? 'remainder' : r && r.status)
+// The other pending lines by age (user asks 2026-12-02): Overdue = raised more
+// than 7 days ago (the server's pendingOld), Pending = within the last 7 days.
+export const OVERDUE_STATUS = { value: 'pendingOld', label: 'Overdue', hint: 'Pending lines raised more than 7 days ago', icon: 'el-icon-alarm-clock', color: '#DC2626', bg: '#FEF2F2' }
+export const PENDING_NEW_STATUS = { value: 'pendingNew', label: 'Pending', hint: 'Pending lines raised in the last 7 days', icon: 'el-icon-time', color: '#E6A23C', bg: '#FDF6EC' }
+STATUS_META.pendingOld = OVERDUE_STATUS
+export const OVERDUE_MS = 7 * 24 * 3600 * 1000
+// the status a line is SHOWN with (labels, colours) — never for logic:
+// a short-shipment remainder → Remainder, another pending line raised more
+// than 7 days ago → Overdue (still pending underneath)
+export const shownStatus = r => {
+    if (!r || r.status !== 'pending') return r && r.status
+    if (r.splitFrom) return 'remainder'
+    return r.createdAt && Date.now() - new Date(r.createdAt).getTime() > OVERDUE_MS ? 'pendingOld' : 'pending'
+}
 // A line's history: what each action reads as, and its details as text
 export const ACTION_LABELS = {
     created: 'Created', edited: 'Edited', quoted: 'Quoted', ordered: 'Placed with supplier', shortage: 'Marked shortage',

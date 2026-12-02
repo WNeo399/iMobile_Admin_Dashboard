@@ -75,7 +75,10 @@ import { searchProducts, purchasesByItemIds, createOrders } from '@/api/sparePar
 import { hasPermission } from '@/utils/permission'
 
 const MAX_LINES = 100
-const STAGES = [['pending', 'pending'], ['toConfirm', 'to confirm'], ['ordered', 'ordered'], ['shipped', 'shipped'], ['shortage', 'shortage']]
+// pending in three parts, as on the Purchase Order page (2026-12-02): overdue
+// (raised more than 7 days ago), pending (the last 7 days), remainder
+const STAGES = [['overdue', 'overdue'], ['pendingNew', 'pending'], ['toConfirm', 'to confirm'], ['ordered', 'ordered'], ['remainder', 'remainder'], ['shipped', 'shipped'], ['shortage', 'shortage']]
+const stageQty = (o, k) => (k === 'pendingNew' ? Math.max(0, (o.pending || 0) - (o.overdue || 0) - (o.remainder || 0)) : o[k] || 0)
 
 export default {
     name: 'AddItemDialog',
@@ -129,7 +132,7 @@ export default {
                 const data = (r && r.data) || {}
                 for (const l of this.lines) {
                     const o = data[l.itemId]
-                    const parts = o ? STAGES.filter(([k]) => o[k]).map(([k, label]) => `${o[k]} ${this.$tp(label)}`) : []
+                    const parts = o ? STAGES.filter(([k]) => stageQty(o, k)).map(([k, label]) => `${stageQty(o, k)} ${this.$tp(label)}`) : []
                     if (parts.length) l.onOrder = parts.join(' · ')
                 }
             } catch (e) { /* the warning is a nicety */ }
@@ -190,7 +193,7 @@ export default {
                 const r = await purchasesByItemIds([item.itemId])
                 const o = r && r.data && r.data[item.itemId]
                 if (o) {
-                    const parts = STAGES.filter(([k]) => o[k]).map(([k, label]) => `${o[k]} ${this.$tp(label)}`)
+                    const parts = STAGES.filter(([k]) => stageQty(o, k)).map(([k, label]) => `${stageQty(o, k)} ${this.$tp(label)}`)
                     const target = this.lines.find(l => l.itemId === item.itemId)
                     if (target && parts.length) target.onOrder = parts.join(' · ')
                 }

@@ -133,22 +133,22 @@
                                     :title="`Click, type a quantity and press Enter to create another ${chanOf(channel).label} PO`">+
                                     <i v-if="channel === 'sea'" class="el-icon-ship" /><svg-icon v-else icon-class="airplane" /> PO</span>
                                 <template v-for="st in STAGES">
-                                    <div v-if="spp(s.row)[st.key]" :key="st.key" :class="['sd-oo', st.cls]" :title="st.title">
+                                    <div v-if="stageQty(s.row, st.key)" :key="st.key" :class="['sd-oo', st.cls]" :title="st.title">
                                         <span>{{ st.label }}</span>
                                         <!-- by channel: ship = 海运, plane = 空运 -->
                                         <template v-if="split(s.row)">
                                             <template v-for="ch in CHANNELS">
                                                 <b v-if="chanQty(s.row, ch.key, st.key)" :key="ch.key"
-                                                    :class="['sd-oo-q', { editable: st.key === 'pending' && canEditPending(s.row, ch.key) }]"
-                                                    :title="st.key === 'pending' && canEditPending(s.row, ch.key)
+                                                    :class="['sd-oo-q', { editable: canEditStage(s.row, ch.key, st) }]"
+                                                    :title="canEditStage(s.row, ch.key, st)
                                                         ? `${ch.title} — click to change the pending quantity (0 cancels it)` : ch.title"
-                                                    @click.stop="st.key === 'pending' && canEditPending(s.row, ch.key) ? startQty(s.row, 'pending', ch.key) : null"><i
+                                                    @click.stop="canEditStage(s.row, ch.key, st) ? startQty(s.row, 'pending', ch.key) : null"><i
                                                         v-if="ch.key === 'sea'" class="el-icon-ship" /><svg-icon v-else icon-class="airplane" />{{ chanQty(s.row, ch.key, st.key) }}</b>
                                             </template>
                                         </template>
                                         <!-- (a backend without the split: the stage total) -->
-                                        <b v-else :class="{ 'sd-oo-q': true, editable: st.key === 'pending' && canEditPending(s.row) }"
-                                            @click.stop="st.key === 'pending' && canEditPending(s.row) ? startQty(s.row, 'pending') : null">{{ spp(s.row)[st.key] }}</b>
+                                        <b v-else :class="{ 'sd-oo-q': true, editable: canEditStage(s.row, null, st) }"
+                                            @click.stop="canEditStage(s.row, null, st) ? startQty(s.row, 'pending') : null">{{ stageQty(s.row, st.key) }}</b>
                                     </div>
                                 </template>
                             </template>
@@ -224,10 +224,16 @@ const SALES_DAYS = [7, 14, 30, 90]
 const HEAD_SORTS = [{ prop: 'sku', label: 'SKU' }, { prop: 'location', label: 'Shelf' }]
 // The On order cell's stages (the Purchase Order page's status colours) and
 // channels: 海运 = lines filed under the 海运 channel, 空运 = every other line.
+// Pending is shown in three parts (user ask 2026-12-02, as the Purchase Order
+// page's cards): Overdue (raised more than 7 days ago), Pending (the last 7
+// days) and Remainder (left over from a short shipment); `pend` = the server's
+// pendingLines kind. The read's own "pending" stays the total (inline edits).
 const STAGES = [
-    { key: 'pending', label: 'Pending', cls: 'sd-oo-pending', title: '待处理 — asked for, not yet placed' },
+    { key: 'overdue', pend: 'overdue', label: 'Overdue', cls: 'sd-oo-overdue', title: '已逾期 — asked for more than 7 days ago, not yet placed' },
+    { key: 'pendingNew', pend: 'new', label: 'Pending', cls: 'sd-oo-pending', title: '待处理 — asked for in the last 7 days, not yet placed' },
     { key: 'toConfirm', label: 'To confirm', cls: 'sd-oo-confirm', title: '待确认 — waiting for a decision before it is placed or shipped' },
     { key: 'ordered', label: 'Ordered', cls: 'sd-oo-ordered', title: '已下单 — placed with the supplier' },
+    { key: 'remainder', pend: 'remainder', label: 'Remainder', cls: 'sd-oo-remainder', title: '少发剩余 — left over from a short shipment, not yet placed' },
     { key: 'shipped', label: 'Shipped', cls: 'sd-oo-shipped', title: '已发货 — on its way in a batch' },
     { key: 'shortage', label: 'Shortage', cls: 'sd-oo-shortage', title: '缺货 — the supplier cannot get it' }
 ]
@@ -465,7 +471,25 @@ export default {
         },
         chanQty(row, ch, stage) {
             const s = this.spp(row)
-            return (s && s[ch] && s[ch][stage]) || 0
+            return this.partOf(s && s[ch], stage)
+        },
+        // a stage's quantity in one read (or one channel of it): "pendingNew"
+        // = pending less its overdue and remainder parts (a server without
+        // those parts: the whole of pending)
+        partOf(o, stage) {
+            if (!o) return 0
+            if (stage === 'pendingNew') return Math.max(0, (o.pending || 0) - (o.overdue || 0) - (o.remainder || 0))
+            return o[stage] || 0
+        },
+        stageQty(row, stage) {
+            return this.partOf(this.spp(row), stage)
+        },
+        // the lone pending line of a channel can be changed in place — on the
+        // part (Overdue / Pending / Remainder) it is counted under
+        canEditStage(row, ch, st) {
+            if (!st || !st.pend || !this.canEditPending(row, ch)) return false
+            const line = this.pendingLinesOf(row, ch)[0]
+            return ((line && line.kind) || 'new') === st.pend
         },
         // The pending lines of one channel (both without one).
         pendingLinesOf(row, ch) {
@@ -687,7 +711,10 @@ export default {
 .sd-oo-q.editable { cursor: pointer; }
 .sd-oo-q.editable:hover { text-decoration: underline; }
 .sd-oo-newtag i, .sd-oo-newtag .svg-icon, .sd-oo-plus i, .sd-oo-plus .svg-icon { font-size: 11px; width: 10px; height: 10px; }
+.sd-oo-overdue b { color: #dc2626; }
+.sd-oo-overdue > span { color: #dc2626; }
 .sd-oo-pending b { color: #e6a23c; }
+.sd-oo-remainder b { color: #c2410c; }
 .sd-oo-confirm b { color: #0ea5a5; }
 .sd-oo-ordered b { color: #409eff; }
 .sd-oo-shipped b { color: #8b5cf6; }

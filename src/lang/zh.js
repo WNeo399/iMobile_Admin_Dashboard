@@ -999,6 +999,8 @@ export default {
     'At most {n} items at a time': '一次最多 {n} 个商品',
     '{n} line(s) added as Pending': '已添加 {n} 条待处理订单',
     'pending': '待处理',
+    'overdue': '已逾期',
+    'remainder': '少发剩余',
     'to confirm': '待确认',
     'ordered': '已下单',
     'shipped': '已发货',

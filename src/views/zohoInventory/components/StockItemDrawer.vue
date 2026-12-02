@@ -65,6 +65,12 @@
                     <el-table v-if="lines.length || linesLoading" :data="lines" v-loading="linesLoading"
                         size="mini" border max-height="300" empty-text="Loading…"
                         :row-class-name="rowClass">
+                        <!-- the line on the Purchase Order page, its details open (2026-12-02) -->
+                        <el-table-column label="Line" width="86">
+                            <template slot-scope="s">
+                                <a class="sd-mono sd-link" title="Open on the Purchase Order page" @click="openLine(s.row)">{{ s.row.orderNo }}</a>
+                            </template>
+                        </el-table-column>
                         <el-table-column label="Raised" width="104">
                             <template slot-scope="s">
                                 <i v-if="isUrgent(s.row)" class="el-icon-warning sd-urgent-ic"
@@ -80,7 +86,7 @@
                         </el-table-column>
                         <el-table-column label="Status" width="118">
                             <template slot-scope="s">
-                                <span class="sd-status" :style="statusStyle(s.row.status)">{{ statusText(s.row) }}</span>
+                                <span class="sd-status" :style="statusStyle(shownStatus(s.row))">{{ statusText(s.row) }}</span>
                             </template>
                         </el-table-column>
                         <el-table-column label="Supplier" min-width="80" show-overflow-tooltip>
@@ -142,7 +148,7 @@
 import { getStockItem, getStockItemSalesTrend } from '@/api/stockMonitor'
 // The item's purchase lines (our records) and their open totals.
 import { listOrders, purchasesByItemIds } from '@/api/sparePartsPurchase'
-import { STATUS_META, fmtDay } from '@/views/sparePartsPurchase/shared'
+import { STATUS_META, shownStatus, fmtDay } from '@/views/sparePartsPurchase/shared'
 import { hasPermission } from '@/utils/permission'
 
 const OPEN_STATUSES = ['pending', 'toConfirm', 'ordered', 'shipped', 'shortage']
@@ -271,9 +277,13 @@ export default {
             const m = STATUS_META[status]
             return m ? { color: m.color, background: m.bg } : {}
         },
+        // Overdue / Remainder for pending lines, as on the Purchase Order page
+        shownStatus(row) {
+            return shownStatus(row)
+        },
         // "Shipped 5" / "Received 5" when that differs from what was ordered.
         statusText(row) {
-            const m = STATUS_META[row.status]
+            const m = STATUS_META[shownStatus(row)]
             const label = m ? m.label : row.status
             const n = row.status === 'shipped' ? row.shippedQty : row.status === 'received' ? row.receivedQty : null
             return n != null && n !== row.orderQty ? `${label} ${n}` : label
@@ -284,6 +294,12 @@ export default {
         openBatch(batchNo) {
             this.visible = false
             this.$router.push({ path: '/sparePartsPurchase/batches', query: { batch: batchNo } }).catch(() => {})
+        },
+        // the line on the Purchase Order page: its list (空运 / 海运 / channel),
+        // searched by its SP number, with its details open (user ask 2026-12-02)
+        openLine(row) {
+            this.visible = false
+            this.$router.push({ path: '/sparePartsPurchase/orders', query: { search: row.orderNo, open: row._id } }).catch(() => {})
         },
         async loadTrend(itemId) {
             this.trendLoading = true

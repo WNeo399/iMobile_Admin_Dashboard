@@ -661,7 +661,7 @@ import {
     cancelOrder, reopenOrder, toConfirmOrder, confirmOrder, createOrders, uploadOrderImage, deleteOrderImage, completeOrder,
     switchOrderFreight
 } from '@/api/sparePartsPurchase'
-import { STATUS_LIST, STATUS_META, REMAINDER_STATUS, shownStatus, ACTION_LABELS, OPEN_STATUSES, CATEGORIES, CHANNELS, REQUESTED_FOR, MAX_IMAGES, awaitsQuote as needsQuote, fmtDay, fmtWhen, yuan, dhlLink, zohoLink, detailText, todayYmd } from './shared'
+import { STATUS_LIST, STATUS_META, REMAINDER_STATUS, OVERDUE_STATUS, PENDING_NEW_STATUS, shownStatus, ACTION_LABELS, OPEN_STATUSES, CATEGORIES, CHANNELS, REQUESTED_FOR, MAX_IMAGES, awaitsQuote as needsQuote, fmtDay, fmtWhen, yuan, dhlLink, zohoLink, detailText, todayYmd } from './shared'
 
 // The channels with a list of their own, pinned above the category tree and
 // left out of the tree and of 空运 / 海运 (user ask 2026-10-06).
@@ -687,12 +687,12 @@ const BOARD_RECEIVED = 30
 // "Remainder" (user ask 2026-12-02): pending lines split off a short shipment,
 // counted and filtered apart from Pending (the server's status=remainder with
 // splitRemainder=1) and labelled Remainder (shownStatus) — still pending underneath.
-// The other pending lines by age (user ask 2026-12-02): raised more than 7
-// days ago / within the last 7 days (the server's pendingOld / pendingNew).
-// Named Overdue / Pending (user ask 2026-12-02); the Status filter's "every
-// pending line" option reads "All pending" so the two don't clash.
-const PENDING_OLD = { value: 'pendingOld', label: 'Overdue', hint: 'Pending lines raised more than 7 days ago', icon: 'el-icon-alarm-clock', color: '#DC2626', bg: '#FEF2F2' }
-const PENDING_NEW = { value: 'pendingNew', label: 'Pending', hint: 'Pending lines raised in the last 7 days', icon: 'el-icon-time', color: '#E6A23C', bg: '#FDF6EC' }
+// The other pending lines by age (user ask 2026-12-02): Overdue = raised more
+// than 7 days ago, Pending = the last 7 days (the server's pendingOld /
+// pendingNew; shared.js). The Status filter's "every pending line" option
+// reads "All pending" so the two don't clash.
+const PENDING_OLD = OVERDUE_STATUS
+const PENDING_NEW = PENDING_NEW_STATUS
 // the two ages after Pending; Remainder after Ordered (user ask 2026-12-02)
 const withRemainder = list => list.reduce((out, s) => (s.value === 'pending' ? [...out, { ...s, label: 'All pending' }, PENDING_OLD, PENDING_NEW]
     : s.value === 'ordered' ? [...out, s, REMAINDER_STATUS] : [...out, s]), [])
@@ -905,7 +905,8 @@ export default {
         // ?search=SP-xxxxx (from Order Dispatch, 2026-10-14): the line, whatever its status
         const q = this.$route && this.$route.query && this.$route.query.search
         if (q) { this.search = String(q); this.openOnly = false }
-        this.load()
+        // ?open=<id>: activated() (which follows) loads the right list for it
+        if (!(this.$route && this.$route.query && this.$route.query.open)) this.load()
     },
     // Coming back to the tab (kept alive by the tags bar) — e.g. from Order
     // Batches after placing lines — must show fresh data.
@@ -924,6 +925,8 @@ export default {
     activated() {
         const q = this.$route && this.$route.query && this.$route.query.search
         if (q && q !== this.search) { this.search = String(q); this.openOnly = false }
+        // ?open=<line id> (Stock Monitoring's item drawer): that line's list + its details
+        if (this.$route && this.$route.query && this.$route.query.open) { this.openFromRoute(); return }
         this.load()
         this.$nextTick(this.fitTable)
     },
@@ -1779,6 +1782,35 @@ export default {
             if (this.detailVisible && this.detail && this.zohoOrder && this.detail._id === this.zohoOrder._id) this.openDetail(this.detail)
         },
         // ── Details ────────────────────────────────────────────────
+        // ?open=<line id> (user ask 2026-12-02 — the Stock Monitoring item
+        // drawer's Purchase Order lines): the list switches to where the line
+        // lives (空运 / 海运 / a pinned channel), searches its SP number, and
+        // its details open. The `open` param is then dropped from the address.
+        async openFromRoute() {
+            const id = String((this.$route.query && this.$route.query.open) || '')
+            if (!id) return
+            let order = null
+            try { const r = await getOrder(id); order = r && r.order } catch (e) { /* not found: the list as asked */ }
+            if (order) {
+                this.search = order.orderNo
+                this.openOnly = false
+                this.activeStatus = ''
+                this.activeSeaCat = ''
+                if (PINNED_CATS.includes(order.category)) {
+                    this.activeCategory = order.category
+                    if (this.$refs.treeRef && this.$refs.treeRef.setCurrentKey) this.$refs.treeRef.setCurrentKey(null)
+                } else {
+                    this.activeCategory = order.category === SEA ? SEA : ''
+                    this.expandedRoot = order.category === SEA ? 'sea' : 'root'
+                    if (this.$refs.treeRef && this.$refs.treeRef.setCurrentKey) this.$refs.treeRef.setCurrentKey(order.category === SEA ? 'sea' : 'root')
+                }
+            }
+            const { open, ...rest } = this.$route.query
+            this.$router.replace({ query: { ...rest, ...(order ? { search: order.orderNo } : {}) } }).catch(() => {})
+            this.reload()
+            this.$nextTick(this.fitTable)
+            if (order) this.openDetail(order)
+        },
         async openDetail(row) {
             this.detail = row
             this.detailForm = { note: row.note || '', orderQty: row.orderQty, category: row.category || '', requestedFor: row.requestedFor || '', urgent: !!row.urgent, productName: row.productName || '', needsQuote: row.needsQuote !== false }
