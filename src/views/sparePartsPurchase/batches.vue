@@ -853,7 +853,11 @@ const SEA = '海运'
 // Oldest PO line first, as the server's scan lookup orders them: ordered
 // before pending, then by order date, then by SP- number (creation order).
 const seqOf = no => Number(String(no || '').replace(/\D/g, '')) || 0
-const oldestFirst = (a, b) => (a.status === 'pending' ? 1 : 0) - (b.status === 'pending' ? 1 : 0) ||
+// The order a row's lines fill in (the server's openFirst, user 2026-12-02): a
+// short-shipment remainder (pending with splitFrom) first, then ordered lines,
+// then the other pending ones — oldest first within each.
+const shipRank = l => (l.status === 'pending' && l.splitFrom ? 0 : l.status === 'pending' ? 2 : 1)
+const oldestFirst = (a, b) => shipRank(a) - shipRank(b) ||
     (new Date(a.orderedAt || a.createdAt || 0) - new Date(b.orderedAt || b.createdAt || 0)) || seqOf(a.orderNo) - seqOf(b.orderNo)
 
 export default {
@@ -1247,6 +1251,17 @@ export default {
             let r
             try { r = await checkBatchLines(ids, draftId) } catch (e) { return }
             if (!this.createVisible || this.draftId !== draftId || !r || !r.lines) return
+            // a draft saved before 2026-12-02 has no splitFrom / createdAt on its
+            // lines: take them now, and spread its rows' counts again so the
+            // short-shipment remainders fill first
+            const regroup = new Set()
+            for (const l of this.createForm.lines) {
+                const x = l.orderId && r.lines[l.orderId]
+                if (!x) continue
+                if (!l.createdAt && x.createdAt) this.$set(l, 'createdAt', x.createdAt)
+                if (x.splitFrom && !l.splitFrom) { this.$set(l, 'splitFrom', x.splitFrom); regroup.add(this.groupKey(l)) }
+            }
+            for (const g of this.lineGroups) if (regroup.has(g.key) && g.lines.length > 1 && g.qty != null) this.setGroupQty(g, g.qty)
             let n = 0
             for (const [id, x] of Object.entries(r.lines)) {
                 const gone = !['ordered', 'pending'].includes(x.status)
@@ -1657,6 +1672,8 @@ export default {
                 forCustomer: o.forCustomer || '', oscarPrefix: (o.dispatchRef && o.dispatchRef.faultyCodePrefix) || '', customerSku: (o.dispatchRef && o.dispatchRef.customerSku) || '',
                 orderedAt: o.orderedAt,
                 createdAt: o.createdAt,
+                // a short-shipment remainder fills first in its row
+                splitFrom: o.splitFrom || '',
                 unitPrice: o.unitPrice != null ? o.unitPrice : (o.quotedPrice != null ? o.quotedPrice : undefined),
                 orderQty: o.orderQty,
                 qty: qty == null ? undefined : qty
@@ -1985,7 +2002,7 @@ export default {
             if (l.special) return this.specialLine(l)
             return {
                 orderId: l.orderId, orderNo: l.orderNo, sku: l.sku, productName: l.productName, category: l.category, requestedFor: l.requestedFor || '',
-                status: l.status, supplier: l.supplier || '', orderedAt: l.orderedAt,
+                status: l.status, supplier: l.supplier || '', orderedAt: l.orderedAt, createdAt: l.createdAt, splitFrom: l.splitFrom || '',
                 forCustomer: l.forCustomer || '', oscarPrefix: l.oscarPrefix || '', customerSku: l.customerSku || '',
                 unitPrice: l.unitPrice != null ? l.unitPrice : undefined, orderQty: l.orderQty, qty: l.qty == null ? undefined : l.qty
             }
