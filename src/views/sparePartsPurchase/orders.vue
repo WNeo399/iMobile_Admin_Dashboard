@@ -633,6 +633,15 @@
                     <el-radio-button v-for="z in BS_LABEL_SIZES" :key="z.key" :label="z.key">{{ z.label }}</el-radio-button>
                 </el-radio-group>
             </div>
+            <!-- Oscar's barcode labels: 100 × 50 or 60 × 40 (user 2026-12-09); remembered.
+                 The supplier card stays 100 × 50 and goes last. -->
+            <div v-if="labelHasOscar" class="label-orient">
+                <span>{{ $tp('OSCAR size') }}</span>
+                <el-radio-group v-model="oscarLabelSize" size="mini" @change="onOscarLabelSize">
+                    <el-radio-button v-for="z in OSCAR_LABEL_SIZES" :key="z.key" :label="z.key">{{ z.label }}</el-radio-button>
+                </el-radio-group>
+                <span v-if="oscarLabelSize !== '100x50'">{{ $tp('Supplier cards stay 100 × 50, at the end of the PDF') }}</span>
+            </div>
             <!-- several lines: one label per line (user 2026-11-09; per piece before) -->
             <div v-if="labelMulti" class="label-orient">
                 <b>{{ $tp('{n} labels', { n: labelCount }) }}</b>
@@ -702,7 +711,7 @@ const withRemainder = list => list.reduce((out, s) => (s.value === 'pending' ? [
 const STATUS_FILTERS = withRemainder(STATUS_LIST)
 const KPI_LIST = STATUS_FILTERS.filter(s => !['pending', 'received', 'cancelled'].includes(s.value))
 import { buildSppLineLabelsPdf, buildSpecialOrderLabelPdf, buildSppMixedLabelsPdf, sppLabelFileName, withLabelNames, getLabelOrientation, setLabelOrientation, getLabelSize, setLabelSize, LABEL_SIZES } from '@/utils/sppLabelPdf'
-import { appendOscarLabelsToDoc, appendDispatchLabelsToDoc, isBestSourcingCustomer, getBsLabelSize, setBsLabelSize, BS_LABEL_SIZES } from '@/utils/dispatchItemLabelPdf'
+import { appendOscarLabelsToDoc, appendDispatchLabelsToDoc, isBestSourcingCustomer, getBsLabelSize, setBsLabelSize, BS_LABEL_SIZES, getOscarLabelSize, setOscarLabelSize, OSCAR_LABEL_SIZES } from '@/utils/dispatchItemLabelPdf'
 
 // Ticked lines printed together: ONE label per line (user 2026-11-09 — it was
 // one per piece from 2026-11-04). A PDF past MAX_LABELS would stall the page.
@@ -802,6 +811,9 @@ export default {
             labelHasBs: false, // the preview holds Best Sourcing labels: their size switch shows
             bsLabelSize: getBsLabelSize(),
             BS_LABEL_SIZES,
+            labelHasOscar: false, // the preview holds Oscar's labels: their size switch shows
+            oscarLabelSize: getOscarLabelSize(),
+            OSCAR_LABEL_SIZES,
             // ticked lines' labels together (2026-11-04)
             selected: [],
             labelBusy: false,
@@ -1550,6 +1562,7 @@ export default {
             this.labelMulti = false
             this.labelSel = null
             this.labelHasBs = false
+            this.labelHasOscar = false
             try {
                 // a Special Order (user ask 2026-10-20): its SP- number as a QR code — what
                 // Dispatch Batches scans — the item name and the date code; no user name
@@ -1572,12 +1585,14 @@ export default {
                     const args = this.oscarLabelArgs(named)
                     const oline = args.line
                     if (!args.record.faultyCodePrefix) this.$message.warning(this.$tp('No return-code prefix on the dispatch record — the supplier card is left out'))
-                    const build = () => appendOscarLabelsToDoc(null, args, 1)
+                    // args again per build: the OSCAR size may be switched in the preview
+                    const build = () => appendOscarLabelsToDoc(null, this.oscarLabelArgs(named), 1)
                     this.labelBuild = build
                     this.labelFileName = `oscar_${String(oline.sku || row.orderNo).replace(/[^a-z0-9-]/gi, '')}.pdf`
                     this.labelUrl = build().output('bloburl') + '#toolbar=0'
                     this.labelTitle = this.$tp('Labels') + ' — OSCAR · ' + (oline.sku || row.productName)
                     this.labelOscar = true
+                    this.labelHasOscar = true
                     this.labelVisible = true
                     return
                 }
@@ -1614,12 +1629,14 @@ export default {
             }
         },
         // Oscar's label set for a line (one from withLabelNames): their SKU, the
-        // description under the label-name rule, the return-code prefix
+        // description under the label-name rule, the return-code prefix, the
+        // item labels' size (100 × 50 / 60 × 40)
         oscarLabelArgs(named) {
             const dr = named.dispatchRef || {}
             return {
                 record: { faultyCodePrefix: dr.faultyCodePrefix || '' },
-                line: { sku: dr.customerSku || named.sku, description: named.customerLabelName || named.labelName || named.productName }
+                line: { sku: dr.customerSku || named.sku, description: named.customerLabelName || named.labelName || named.productName },
+                size: this.oscarLabelSize
             }
         },
         // ordered for another customer from Order Dispatch (Best Sourcing): their label
@@ -1665,8 +1682,10 @@ export default {
                 s.oscar.reduce((t, l) => t + (this.oscarLabelArgs(l).record.faultyCodePrefix ? 3 : 2), 0)
         },
         // One PDF in the table's order, by kind as on a batch's "Print labels": the
-        // part labels and Special Orders on the chosen size, then Oscar's 100 × 50
-        // sets, then other customers' Order Dispatch labels (Best Sourcing 100 × 50).
+        // part labels and Special Orders on the chosen size, then Oscar's sets
+        // (100 × 50, or 60 × 40 barcode labels with their 100 × 50 supplier cards
+        // moved to the very end), then other customers' Order Dispatch labels
+        // (Best Sourcing 100 × 50 / 70 × 40).
         buildSelectedLabels() {
             const s = this.labelSel
             if (!s) return null
@@ -1675,8 +1694,10 @@ export default {
                 return { line: special ? { orderNo: l.orderNo, name: l.productName || '' } : l, special }
             })
             let doc = items.length ? buildSppMixedLabelsPdf(items) : null
-            for (const l of s.oscar) doc = appendOscarLabelsToDoc(doc, this.oscarLabelArgs(l), 1)
+            const split = this.oscarLabelSize !== '100x50'
+            for (const l of s.oscar) doc = appendOscarLabelsToDoc(doc, this.oscarLabelArgs(l), 1, split ? 'items' : 'all')
             for (const l of s.customer) doc = appendDispatchLabelsToDoc(doc, this.customerLabelArgs(l), 1)
+            if (split) for (const l of s.oscar) doc = appendOscarLabelsToDoc(doc, this.oscarLabelArgs(l), 1, 'cards')
             return doc
         },
         async printSelectedLabels() {
@@ -1684,6 +1705,7 @@ export default {
             this.labelBusy = true
             this.cleanupLabels()
             this.labelHasBs = false
+            this.labelHasOscar = false
             try {
                 // the latest copy of each ticked line, in the table's order;
                 // lines ticked on another page / list follow in the order ticked
@@ -1714,6 +1736,7 @@ export default {
                 this.labelMulti = true
                 this.labelOscar = !sel.part.length // only fixed-size pages: no size / orientation choice
                 this.labelHasBs = sel.customer.some(l => isBestSourcingCustomer(this.customerLabelArgs(l).record.customerName))
+                this.labelHasOscar = sel.oscar.length > 0
                 this.labelCount = count
                 const doc = this.buildSelectedLabels()
                 if (!doc) { this.$message.info(this.$tp('Nothing to print')); return }
@@ -1740,6 +1763,10 @@ export default {
         },
         onBsLabelSize(v) {
             setBsLabelSize(v)
+            this.redrawLabels()
+        },
+        onOscarLabelSize(v) {
+            setOscarLabelSize(v)
             this.redrawLabels()
         },
         redrawLabels() {

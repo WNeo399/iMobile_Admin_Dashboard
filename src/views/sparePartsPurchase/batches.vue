@@ -750,6 +750,15 @@
                     <el-radio-button v-for="z in BS_LABEL_SIZES" :key="z.key" :label="z.key">{{ z.label }}</el-radio-button>
                 </el-radio-group>
             </div>
+            <!-- Oscar's barcode labels: 100 × 50 or 60 × 40 (user 2026-12-09, as on the
+                 Purchase Order page); remembered. The supplier card stays 100 × 50 and goes last. -->
+            <div v-if="labelHasOscar" class="label-orient">
+                <span>{{ $tp('OSCAR size') }}</span>
+                <el-radio-group v-model="oscarLabelSize" size="mini" @change="onOscarLabelSize">
+                    <el-radio-button v-for="z in OSCAR_LABEL_SIZES" :key="z.key" :label="z.key">{{ z.label }}</el-radio-button>
+                </el-radio-group>
+                <span v-if="oscarLabelSize !== '100x50'">{{ $tp('Supplier cards stay 100 × 50, at the end of the PDF') }}</span>
+            </div>
             <iframe v-if="labelUrl" :src="labelUrl" class="spb-label-frame" title="labels" />
             <span slot="footer">
                 <el-button size="small" icon="el-icon-download" @click="downloadLabels">{{ $tp('Download') }}</el-button>
@@ -842,7 +851,7 @@ import BarcodeScanner from './components/BarcodeScanner'
 import * as XLSX from 'xlsx-js-style'
 import { STATUS_META, BATCH_STATUS, CATEGORIES, fmtDay, fmtWhen, yuan, dhlLink, zohoPoLink, todayYmd, packingListHtml, batchAmount } from './shared'
 import { buildSppLineLabelsPdf, buildSppBatchLabelsPdf, sppLabelCount, sppLabelFileName, withLabelNames, getLabelOrientation, setLabelOrientation, getLabelSize, setLabelSize, LABEL_SIZES } from '@/utils/sppLabelPdf'
-import { appendOscarLabelsToDoc, appendDispatchLabelsToDoc, isBestSourcingCustomer, getBsLabelSize, setBsLabelSize, BS_LABEL_SIZES } from '@/utils/dispatchItemLabelPdf'
+import { appendOscarLabelsToDoc, appendDispatchLabelsToDoc, isBestSourcingCustomer, getBsLabelSize, setBsLabelSize, BS_LABEL_SIZES, getOscarLabelSize, setOscarLabelSize, OSCAR_LABEL_SIZES } from '@/utils/dispatchItemLabelPdf'
 // Category names are stored in English (the register's words) and shown
 // through $tp, like everything else on the page.
 
@@ -891,6 +900,9 @@ export default {
             labelHasBs: false, // the preview holds Best Sourcing labels: their size switch shows
             bsLabelSize: getBsLabelSize(),
             BS_LABEL_SIZES,
+            labelHasOscar: false, // the preview holds Oscar's labels: their size switch shows
+            oscarLabelSize: getOscarLabelSize(),
+            OSCAR_LABEL_SIZES,
             // a phone-width window (user ask 2026-10-13: batches are created on
             // the team's phones): cards instead of tables, fullscreen dialogs
             phone: window.innerWidth < 768,
@@ -2269,9 +2281,10 @@ export default {
         },
         // Label names without Device Brand / Series, looked up first.
         // a line ordered for Oscar Mobile prints the Order Dispatch label set;
-        // the description follows the label-name rule (a line from withLabelNames)
+        // the description follows the label-name rule (a line from withLabelNames);
+        // the item labels' size (100 × 50 / 60 × 40) is the preview's switch
         oscarArgs(l) {
-            return { record: { faultyCodePrefix: l.oscarPrefix || '' }, line: { sku: l.customerSku || l.sku, description: l.customerLabelName || l.labelName || l.customerDescription || l.productName } }
+            return { record: { faultyCodePrefix: l.oscarPrefix || '' }, line: { sku: l.customerSku || l.sku, description: l.customerLabelName || l.labelName || l.customerDescription || l.productName }, size: this.oscarLabelSize }
         },
         // a line ordered for another customer from Order Dispatch (Best Sourcing, 2026-10-19):
         // the Order Dispatch label — their barcode and description, their PO number, the ship date
@@ -2286,6 +2299,7 @@ export default {
         },
         async printLineLabels(line) {
             this.labelHasBs = false
+            this.labelHasOscar = false
             if (this.isCustomerLine(line)) {
                 this.labelOscar = true // a fixed-size label: no size / orientation choice
                 this.labelHasBs = isBestSourcingCustomer(line.forCustomer)
@@ -2296,6 +2310,7 @@ export default {
             if (line.forCustomer === 'OSCAR') {
                 if (!line.oscarPrefix) this.$message.warning(this.$tp('No return-code prefix on the dispatch record — the supplier card is left out'))
                 this.labelOscar = true
+                this.labelHasOscar = true
                 const [named] = await withLabelNames([line])
                 this.showLabels(() => appendOscarLabelsToDoc(null, this.oscarArgs(named), 1), sppLabelFileName(this.view, line), this.$tp('Labels') + ' — OSCAR · ' + (line.customerSku || line.sku))
                 return
@@ -2308,18 +2323,23 @@ export default {
             const n = sppLabelCount(batch)
             if (!n) return
             const named = { ...batch, lines: await withLabelNames(batch.lines) }
-            // Oscar's lines go on their own 100×50 pages after the ordinary labels,
-            // another customer's on Order Dispatch's ones (Best Sourcing 100×50)
+            // Oscar's lines go on their own pages after the ordinary labels (100×50,
+            // or 60×40 barcode labels with their 100×50 supplier cards moved to the
+            // very end), another customer's on Order Dispatch's ones (Best Sourcing
+            // 100×50 / 70×40)
             const oscar = named.lines.filter(l => l.forCustomer === 'OSCAR')
             const customer = named.lines.filter(l => this.isCustomerLine(l))
             const rest = named.lines.filter(l => l.forCustomer !== 'OSCAR' && !this.isCustomerLine(l))
             this.labelOscar = !rest.length // only fixed-size pages: nothing to re-lay out
             this.labelHasBs = customer.some(l => isBestSourcingCustomer(l.forCustomer))
+            this.labelHasOscar = oscar.length > 0
             const units = l => Math.max(1, Math.floor(Number(l.shippedQty)) || 1)
             const build = () => {
+                const split = this.oscarLabelSize !== '100x50'
                 let doc = rest.length ? buildSppBatchLabelsPdf({ ...named, lines: rest }) : null
-                for (const l of oscar) doc = appendOscarLabelsToDoc(doc, this.oscarArgs(l), units(l))
+                for (const l of oscar) doc = appendOscarLabelsToDoc(doc, this.oscarArgs(l), units(l), split ? 'items' : 'all')
                 for (const l of customer) doc = appendDispatchLabelsToDoc(doc, this.customerArgs(l, batch), units(l))
+                if (split) for (const l of oscar) doc = appendOscarLabelsToDoc(doc, this.oscarArgs(l), units(l), 'cards')
                 return doc
             }
             this.showLabels(build, sppLabelFileName(batch), this.$tp('Labels') + ' — ' + batch.batchNo + ' (' + n + ')')
@@ -2336,6 +2356,10 @@ export default {
         },
         onBsLabelSize(v) {
             setBsLabelSize(v)
+            this.redrawLabels()
+        },
+        onOscarLabelSize(v) {
+            setOscarLabelSize(v)
             this.redrawLabels()
         },
         redrawLabels() {

@@ -224,6 +224,29 @@ export function batchLabelCount(batch) {
 const OSCAR_W = 100
 const OSCAR_H = 50
 
+// The item barcode labels' size, switchable on the Purchase Order page (user ask
+// 2026-12-09: "add an option to print in 60*40") and remembered per browser. The
+// supplier card stays 100 × 50 — its hand-filled form and the long return-code
+// barcode need the room. The Purchase Batches page has the switch too; Order
+// Dispatch passes none: 100 × 50.
+const OSCAR_SIZE_KEY = 'oscar-label-size'
+export const OSCAR_LABEL_SIZES = [
+    { key: '100x50', label: '100 × 50', w: 100, h: 50 },
+    { key: '60x40', label: '60 × 40', w: 60, h: 40 }
+]
+const oscarSizeOf = (size) => OSCAR_LABEL_SIZES.find(s => s.key === size) || OSCAR_LABEL_SIZES[0]
+export function getOscarLabelSize() {
+    try {
+        const v = localStorage.getItem(OSCAR_SIZE_KEY)
+        if (OSCAR_LABEL_SIZES.some(s => s.key === v)) return v
+    } catch (e) { /* private mode: the default */ }
+    return '100x50'
+}
+export function setOscarLabelSize(v) {
+    if (!OSCAR_LABEL_SIZES.some(s => s.key === v)) return
+    try { localStorage.setItem(OSCAR_SIZE_KEY, v) } catch (e) { /* not remembered */ }
+}
+
 export function isOscarCustomer(name) {
     return /oscar\s*mobile/i.test(String(name || ''))
 }
@@ -233,8 +256,8 @@ export function oscarReturnCode(record, line) {
     return `SS-${prefix}-${String((line && line.sku) || '').trim()}`
 }
 
-function newOscarDoc() {
-    return new jsPDF({ unit: 'mm', format: [OSCAR_W, OSCAR_H], orientation: 'landscape' })
+function newOscarDoc(w = OSCAR_W, h = OSCAR_H) {
+    return new jsPDF({ unit: 'mm', format: [w, h], orientation: 'landscape' })
 }
 
 // Vector QR: draw the module bitmap as filled rects — crisp at any
@@ -276,6 +299,56 @@ function drawOscarItemLabel(doc, line, pngCache) {
         doc.setFontSize(12)
         doc.text(value, 3, 45.5)
     }
+}
+
+// Label 1 at 60 × 40 (user ask 2026-12-09): the same parts — description,
+// full-width barcode, code bottom-left. The description keeps one line down to
+// 8 pt, then wraps to two (down to 6.5 pt); the barcode takes the rest.
+function drawOscarItemLabelSmall(doc, line, pngCache) {
+    const W = 60, M = 3, TEXT_W = W - M * 2, BAR_BOTTOM = 32.5
+    const PT = 0.3528 // mm per point
+    doc.setTextColor(0)
+    const desc = String((line && line.description) || '').trim() || '—'
+    doc.setFont('courier', 'bold')
+    let fs = 11
+    doc.setFontSize(fs)
+    while (doc.getTextWidth(desc) > TEXT_W && fs > 8) {
+        fs -= 0.5
+        doc.setFontSize(fs)
+    }
+    let lines = [desc]
+    if (doc.getTextWidth(desc) > TEXT_W) {
+        fs = 9
+        for (;;) {
+            doc.setFontSize(fs)
+            lines = doc.splitTextToSize(desc, TEXT_W)
+            if (lines.length <= 2 || fs <= 6.5) break
+            fs -= 0.5
+        }
+        lines = lines.slice(0, 2)
+    }
+    let y = 2.6 + fs * PT
+    for (let i = 0; i < lines.length; i++) {
+        if (i) y += fs * PT * 1.15
+        doc.text(lines[i], M, y)
+    }
+
+    const value = String((line && line.sku) || '').trim()
+    if (value) {
+        const png = pngCache
+            ? pngCache[value] || (pngCache[value] = barcodePng(value))
+            : barcodePng(value)
+        const top = y + 2.2
+        doc.addImage(png, 'PNG', M, top, TEXT_W, BAR_BOTTOM - top)
+        doc.setFont('helvetica', 'bold')
+        doc.setFontSize(10)
+        doc.text(value, M, 36.8)
+    }
+}
+
+function drawOscarItemLabelSized(doc, line, pngCache, size) {
+    if (oscarSizeOf(size).key === '60x40') drawOscarItemLabelSmall(doc, line, pngCache)
+    else drawOscarItemLabel(doc, line, pngCache)
 }
 
 // Label 2 — "Supplier Item Card - Screen": tick-box form with a QR and
@@ -401,15 +474,21 @@ export function buildOscarCardLabelsPdf({ record, batch }) {
 // Oscar's label set onto an existing jsPDF doc (or a new one when `doc` is
 // null), one set per unit: item label ×2 and, once the record carries the
 // return-code prefix, the supplier card. The Spare Parts Purchase pages
-// use it for lines ordered for Oscar Mobile (2026-10-14).
-export function appendOscarLabelsToDoc(doc, { record, line }, units = 1) {
+// use it for lines ordered for Oscar Mobile (2026-10-14). `size` ('100x50' /
+// '60x40') sizes the item labels only; `parts` 'items' / 'cards' prints just
+// that half of the set (the Purchase Order page puts the 100 × 50 cards after
+// a run of 60 × 40 labels).
+export function appendOscarLabelsToDoc(doc, { record, line, size }, units = 1, parts = 'all') {
     const pngCache = {}
     const hasPrefix = !!String((record && record.faultyCodePrefix) || '').trim()
-    const page = () => { if (!doc) doc = newOscarDoc(); else doc.addPage([OSCAR_W, OSCAR_H], 'landscape') }
+    const S = oscarSizeOf(size)
+    const page = (w, h) => { if (!doc) doc = newOscarDoc(w, h); else doc.addPage([w, h], 'landscape') }
     for (let u = 0; u < Math.max(1, Math.floor(Number(units)) || 1); u++) {
-        page(); drawOscarItemLabel(doc, line, pngCache)
-        page(); drawOscarItemLabel(doc, line, pngCache)
-        if (hasPrefix) { page(); drawOscarCardLabel(doc, oscarReturnCode(record, line), pngCache) }
+        if (parts !== 'cards') {
+            page(S.w, S.h); drawOscarItemLabelSized(doc, line, pngCache, S.key)
+            page(S.w, S.h); drawOscarItemLabelSized(doc, line, pngCache, S.key)
+        }
+        if (hasPrefix && parts !== 'items') { page(OSCAR_W, OSCAR_H); drawOscarCardLabel(doc, oscarReturnCode(record, line), pngCache) }
     }
     return doc
 }

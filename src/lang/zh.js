@@ -1300,6 +1300,8 @@ export default {
     '40 × 30 (2 across)': '40 × 30（双排）',
     '2 labels per page, side by side': '每页 2 张标签，左右并排',
     'Best Sourcing size': 'Best Sourcing 标签尺寸',
+    'OSCAR size': 'OSCAR 标签尺寸',
+    'Supplier cards stay 100 × 50, at the end of the PDF': '供应商卡仍为 100 × 50，排在 PDF 末尾',
     // Chat Orders (WhatsApp chat bot orders, 2026-11-25) + Stock Chat hold
     'Active orders': '进行中',
     'Web page': '网页',
