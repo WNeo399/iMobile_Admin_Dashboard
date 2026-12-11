@@ -11,7 +11,7 @@
                  the tree (like Stock Monitoring's Dashboard / 海运) and kept out
                  of the tree and of 空运 / 海运. The count is the pending lines. -->
             <template #top>
-                <div v-for="p in PINNED" :key="p.category" :class="['spp-pin', { on: activeCategory === p.category }]" @click="openPin(p.category)">
+                <div v-for="p in PINNED" :key="p.category" :class="['spp-pin', { on: !searching && activeCategory === p.category }]" @click="openPin(p.category)">
                     <i :class="p.icon" /> <span class="spp-pin-label">{{ catLabel(p.category) }}</span>
                     <span :class="['spp-node-count', { 'is-zero': !pendingOf(p.category) }]" :title="$tp('Pending')">{{ pendingOf(p.category) }}</span>
                 </div>
@@ -35,7 +35,7 @@
                      (the buttons left this bar on 2026-10-06). -->
                 <!-- New Product / Special Order: the table by default (user 2026-10-06, while the
                      board is being rethought); Board is a switch for this visit only -->
-                <el-radio-group v-if="isPinned" v-model="pinView" size="small" class="spp-view" @change="onPinView">
+                <el-radio-group v-if="isPinned && !searching" v-model="pinView" size="small" class="spp-view" @change="onPinView">
                     <el-radio-button label="board" :title="$tp('Board')"><i class="el-icon-s-grid" /><span v-if="!isMobile"> {{ $tp('Board') }}</span></el-radio-button>
                     <el-radio-button label="table" :title="$tp('Table')"><i :class="isMobile ? 'el-icon-s-order' : 'el-icon-tickets'" /><span v-if="!isMobile"> {{ $tp('Table') }}</span></el-radio-button>
                 </el-radio-group>
@@ -57,7 +57,7 @@
             <!-- phone: the tree is hidden, the lists are a strip (pending counts):
                  the pinned lists, then 空运 and its tabs, then 海运 and its tabs -->
             <div v-if="isMobile" ref="mlists" class="spp-mlists">
-                <span v-for="p in PINNED" :key="p.category" :class="['spp-mchip', 'is-pin', { on: activeCategory === p.category }]" @click="pickList(p.category)">
+                <span v-for="p in PINNED" :key="p.category" :class="['spp-mchip', 'is-pin', { on: !searching && activeCategory === p.category }]" @click="pickList(p.category)">
                     <i :class="p.icon" />{{ catLabel(p.category) }}<b v-if="pendingOf(p.category)">{{ pendingOf(p.category) }}</b></span>
                 <template v-for="root in treeData">
                     <span :key="'sep-' + root.id" class="spp-mchip-sep" />
@@ -69,7 +69,9 @@
             </div>
 
             <div v-if="!isMobile" class="spp-header">
-                <div class="spp-h-title">{{ listTitle }}</div>
+                <div class="spp-h-title">{{ searching ? $tp('Search results for {q}', { q: '“' + searchQuery + '”' }) : listTitle }}</div>
+                <div v-if="searching" class="spp-h-sub">{{ $tp('Searched every list') }} ·
+                    <el-button type="text" class="spp-h-back" @click="endSearch(true)"><i class="el-icon-back" /> {{ $tp('Back to {list}', { list: listTitle }) }}</el-button></div>
                 <div v-if="boardMode" class="spp-h-sub">{{ $tp('Supplier quotes → iMobile confirms → supplier orders and ships → iMobile receives') }}
                     <span v-if="boardCapped" class="spp-warn"> · {{ $tp('Showing the oldest {n} open lines', { n: 200 }) }}</span></div>
             </div>
@@ -94,9 +96,10 @@
                 </div>
                 <div class="spp-f-item spp-f-grow">
                     <label>{{ $tp('Search') }}</label>
+                    <!-- searches every list, whatever the status / supplier (runSearch) -->
                     <el-input v-model="search" size="small" clearable prefix-icon="el-icon-search"
                         :placeholder="$tp('Product, SKU, order no, supplier, tracking…')"
-                        @keyup.enter.native="reload" @clear="reload" />
+                        @keyup.enter.native="runSearch" @clear="endSearch(true)" />
                 </div>
                 <el-button v-if="isMobile" size="small" icon="el-icon-s-operation" :type="activeSupplier ? 'primary' : 'default'" :plain="!!activeSupplier"
                     :title="$tp('Filters')" class="spp-f-toggle" @click="mFilters = !mFilters" />
@@ -746,7 +749,9 @@ export default {
             expandedRoot: 'root',
             activeStatus: '',
             activeSupplier: '',
+            // the box's text; searchQuery = the search the list shows (set on Enter)
             search: '',
+            searchQuery: '',
             openOnly: true,
             treeInit: false,
             // Place order — one row
@@ -858,7 +863,12 @@ export default {
         expandedKeys() {
             return [this.expandedRoot]
         },
+        // a search is on: the list is its results from every list (runSearch)
+        searching() {
+            return !!this.searchQuery
+        },
         // what the list shows: 空运 (all of it, or a tab), 海运 (all of it, or a tab), or a pinned list
+        // (while searching: the list a search goes back to)
         listTitle() {
             if (!this.activeCategory) return this.$tp('Air Freight')
             if (this.activeCategory === SEA) return this.activeSeaCat ? `${this.$tp('Sea Freight')} › ${this.catLabel(this.activeSeaCat)}` : this.$tp('Sea Freight')
@@ -915,8 +925,9 @@ export default {
     },
     created() {
         // ?search=SP-xxxxx (from Order Dispatch, 2026-10-14): the line, whatever its status
+        // (and, as any search since 2026-12-11, whatever its list)
         const q = this.$route && this.$route.query && this.$route.query.search
-        if (q) { this.search = String(q); this.openOnly = false }
+        if (q) { this.search = this.searchQuery = String(q); this.openOnly = false }
         // ?open=<id>: activated() (which follows) loads the right list for it
         if (!(this.$route && this.$route.query && this.$route.query.open)) this.load()
     },
@@ -936,7 +947,13 @@ export default {
     },
     activated() {
         const q = this.$route && this.$route.query && this.$route.query.search
-        if (q && q !== this.search) { this.search = String(q); this.openOnly = false }
+        if (q && q !== this.searchQuery) {
+            this.search = this.searchQuery = String(q)
+            this.activeStatus = ''
+            this.activeSupplier = ''
+            this.openOnly = false
+            this.markTree()
+        }
         // ?open=<line id> (Stock Monitoring's item drawer): that line's list + its details
         if (this.$route && this.$route.query && this.$route.query.open) { this.openFromRoute(); return }
         this.load()
@@ -1010,8 +1027,10 @@ export default {
         // ── Loading ────────────────────────────────────────────────
         // The tree's pick as the list's filter: 空运 = every category but the
         // pinned ones and 海运; a 空运 tab = its category; 海运, or one of its
-        // tabs (its lines of that item category); a pinned list.
+        // tabs (its lines of that item category); a pinned list. A search
+        // looks through every list (user ask 2026-12-11): no category at all.
         listFilter() {
+            if (this.searching) return {}
             if (!this.activeCategory) return { excludeCategory: [...PINNED_CATS, SEA].join(',') }
             return { category: this.activeCategory, seaCategory: this.activeCategory === SEA && this.activeSeaCat ? this.activeSeaCat : undefined }
         },
@@ -1028,7 +1047,7 @@ export default {
                     splitRemainder: 1,
                     supplier: this.activeSupplier || undefined,
                     open: (!this.activeStatus && this.openOnly) ? 1 : undefined,
-                    search: this.search || undefined
+                    search: this.searchQuery || undefined
                 })
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 this.rows = r.rows || []
@@ -1040,9 +1059,7 @@ export default {
                 this.suppliers = r.suppliers || []
                 if (!this.treeInit) {
                     this.treeInit = true
-                    this.$nextTick(() => {
-                        if (this.$refs.treeRef && this.$refs.treeRef.setCurrentKey) this.$refs.treeRef.setCurrentKey('root')
-                    })
+                    this.markTree()
                 }
             } catch (e) {
                 this.$message.error(this.msg(e, this.$tp('Failed to load purchase orders')))
@@ -1119,12 +1136,61 @@ export default {
         resetFilters() {
             this.activeStatus = ''
             this.activeSupplier = ''
-            this.search = ''
+            this.endSearch(false)
             this.openOnly = true
             this.reload()
         },
+        // ── Search (user ask 2026-12-11) ───────────────────────────
+        // Enter searches every list — all categories, 海运 and the pinned
+        // lists — whatever the status or supplier: those filters are cleared
+        // and received / cancelled lines count too. A status or supplier picked
+        // afterwards narrows the results. Picking a list (tree, pins, phone
+        // strip), Reset, clearing the box or "Back to" ends the search and
+        // shows the list the user was on.
+        runSearch() {
+            const q = String(this.search || '').trim()
+            if (!q) return this.endSearch(true)
+            this.search = q
+            this.searchQuery = q
+            this.activeStatus = ''
+            this.activeSupplier = ''
+            this.openOnly = false
+            this.dropRouteSearch()
+            this.markTree()
+            this.reload()
+        },
+        endSearch(reload) {
+            const was = this.searching
+            this.search = ''
+            this.searchQuery = ''
+            this.dropRouteSearch()
+            if (!was) return
+            this.openOnly = true
+            this.markTree()
+            if (reload) this.reload()
+        },
+        // ?search=… (Order Dispatch's links) would come back when the tab is
+        // re-opened (activated): the box is the search from now on
+        dropRouteSearch() {
+            if (!(this.$route && this.$route.query && this.$route.query.search)) return
+            const { search, ...rest } = this.$route.query
+            this.$router.replace({ query: rest }).catch(() => {})
+        },
+        // the tree node of the list shown: none while searching or on a pinned list
+        treeKey() {
+            if (this.searching || PINNED_CATS.includes(this.activeCategory)) return null
+            if (this.activeCategory === SEA) return this.activeSeaCat ? 'sea:' + this.activeSeaCat : 'sea'
+            return this.activeCategory || 'root'
+        },
+        markTree() {
+            this.$nextTick(() => {
+                const t = this.$refs.treeRef
+                if (t && t.setCurrentKey) t.setCurrentKey(this.treeKey())
+            })
+        },
         // 'root' = 空运, 'sea' = 海运, 'sea:<category>' = a tab under 海运, else a tab under 空运
         onNodeClick(data) {
+            this.endSearch(false)
             const id = data.id
             this.activeSeaCat = String(id).startsWith('sea:') ? String(id).slice(4) : ''
             this.activeCategory = id === 'root' ? '' : (id === 'sea' || this.activeSeaCat) ? SEA : id
@@ -1137,6 +1203,7 @@ export default {
         },
         // A pinned channel: its own list; the tree shows nothing selected.
         openPin(category) {
+            this.endSearch(false)
             this.activeCategory = category
             this.activeSeaCat = ''
             if (this.$refs.treeRef && this.$refs.treeRef.setCurrentKey) this.$refs.treeRef.setCurrentKey(null)
@@ -1147,6 +1214,7 @@ export default {
         },
         // the tree node the list shows ('root' 空运, 'sea' 海运, 'sea:<cat>', or a 空运 tab)
         isNodeOn(id) {
+            if (this.searching) return false
             if (id === 'root') return !this.activeCategory
             if (id === 'sea') return this.activeCategory === SEA && !this.activeSeaCat
             if (String(id).startsWith('sea:')) return this.activeCategory === SEA && this.activeSeaCat === String(id).slice(4)
@@ -1296,7 +1364,7 @@ export default {
                     splitRemainder: 1,
                     supplier: this.activeSupplier || undefined,
                     open: (!this.activeStatus && this.openOnly) ? 1 : undefined,
-                    search: this.search || undefined,
+                    search: this.searchQuery || undefined,
                     sort: 'oldest',
                     pageSize: 200
                 }
@@ -1819,18 +1887,19 @@ export default {
             let order = null
             try { const r = await getOrder(id); order = r && r.order } catch (e) { /* not found: the list as asked */ }
             if (order) {
-                this.search = order.orderNo
+                // the search finds it anywhere; its list is where "Back to" goes
+                this.search = this.searchQuery = order.orderNo
                 this.openOnly = false
                 this.activeStatus = ''
+                this.activeSupplier = ''
                 this.activeSeaCat = ''
                 if (PINNED_CATS.includes(order.category)) {
                     this.activeCategory = order.category
-                    if (this.$refs.treeRef && this.$refs.treeRef.setCurrentKey) this.$refs.treeRef.setCurrentKey(null)
                 } else {
                     this.activeCategory = order.category === SEA ? SEA : ''
                     this.expandedRoot = order.category === SEA ? 'sea' : 'root'
-                    if (this.$refs.treeRef && this.$refs.treeRef.setCurrentKey) this.$refs.treeRef.setCurrentKey(order.category === SEA ? 'sea' : 'root')
                 }
+                this.markTree()
             }
             const { open, ...rest } = this.$route.query
             this.$router.replace({ query: { ...rest, ...(order ? { search: order.orderNo } : {}) } }).catch(() => {})
@@ -1932,6 +2001,7 @@ export default {
 .spp-header { margin-bottom: 8px; }
 .spp-h-title { font-size: 18px; font-weight: 600; color: #303133; }
 .spp-h-sub { font-size: 12px; color: #909399; margin-top: 2px; }
+.spp-h-back { padding: 0; font-size: 12px; }
 .spp-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 10px; }
 .spp-f-item { display: flex; flex-direction: column; gap: 3px; }
 .spp-f-item label { font-size: 12px; color: #909399; }
