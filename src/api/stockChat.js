@@ -47,6 +47,22 @@ export function saveStockChatSettings(data) {
 export function getStockChatPreview(fresh) {
   return request({ url: `${BASE}/preview`, method: 'get', params: fresh ? { fresh: 1 } : {} })
 }
+// shared stock links (2026-12-14): a private link to the live stock for a colleague's AI assistant
+export function listStockFeedLinks() {
+  return request({ url: `${BASE}/feed-links`, method: 'get' })
+}
+export function addStockFeedLink(data) {
+  return request({ url: `${BASE}/feed-links`, method: 'post', data })
+}
+export function updateStockFeedLink(id, data) {
+  return request({ url: `${BASE}/feed-links/${id}`, method: 'put', data })
+}
+export function newStockFeedLink(id) {
+  return request({ url: `${BASE}/feed-links/${id}/new-link`, method: 'post' })
+}
+export function deleteStockFeedLink(id) {
+  return request({ url: `${BASE}/feed-links/${id}`, method: 'delete' })
+}
 
 // ── the customer's page (no login: the token in the link is the key) ─
 // Plain fetch, so the dashboard's login handling never kicks in.

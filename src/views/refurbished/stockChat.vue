@@ -140,7 +140,73 @@
                     </el-table-column>
                 </el-table>
             </el-tab-pane>
+
+            <!-- ── shared stock links (2026-12-14) ───────────────────── -->
+            <el-tab-pane :label="$tp('Shared stock links')" name="feeds">
+                <div class="sch-bar">
+                    <el-button type="primary" size="small" icon="el-icon-plus" @click="openFeed()">{{ $tp('New link') }}</el-button>
+                    <el-button size="small" icon="el-icon-refresh" :loading="feedLoading" @click="loadFeeds">{{ $tp('Refresh') }}</el-button>
+                </div>
+                <div class="sch-hint">
+                    <i class="el-icon-info" />
+                    {{ $tp('A private link to the live stock for a colleague or their AI assistant: every unit In Stock at iMobile or Exyon with its IMEI / serial, model, storage, grade, colour and where it is, plus a summary. No prices or costs. Anyone with the link can read it — turn it off or make a new link to stop it.') }}
+                </div>
+                <el-table v-loading="feedLoading" :data="feeds" size="small" border>
+                    <el-table-column :label="$tp('Used by')" prop="name" min-width="150" />
+                    <el-table-column :label="$tp('Enabled')" width="90" align="center">
+                        <template slot-scope="s">
+                            <el-switch :value="s.row.enabled" :disabled="s.row._saving" @change="v => toggleFeed(s.row, v)" />
+                        </template>
+                    </el-table-column>
+                    <el-table-column :label="$tp('Stock link')" min-width="260">
+                        <template slot-scope="s">
+                            <span class="sch-url" :title="s.row.url">{{ s.row.url }}</span>
+                        </template>
+                    </el-table-column>
+                    <el-table-column :label="$tp('Times read')" prop="uses" width="100" align="center" />
+                    <el-table-column :label="$tp('Last read')" width="140">
+                        <template slot-scope="s">{{ s.row.lastUsedAt ? fmt(s.row.lastUsedAt) : '—' }}</template>
+                    </el-table-column>
+                    <el-table-column :label="$tp('Note')" prop="note" min-width="140" show-overflow-tooltip />
+                    <el-table-column :label="$tp('Actions')" min-width="200">
+                        <template slot-scope="s">
+                            <div class="sch-acts">
+                            <el-button size="mini" icon="el-icon-document-copy" :disabled="!s.row.enabled" @click="copyFeed(s.row)">{{ $tp('Copy link') }}</el-button>
+                            <el-dropdown trigger="click" size="small" @command="c => feedMore(c, s.row)">
+                                <el-button size="mini" icon="el-icon-more" />
+                                <el-dropdown-menu slot="dropdown">
+                                    <el-dropdown-item command="open" icon="el-icon-view" :disabled="!s.row.enabled">{{ $tp('Open') }}</el-dropdown-item>
+                                    <el-dropdown-item command="text" icon="el-icon-document" :disabled="!s.row.enabled">{{ $tp('Open as text') }}</el-dropdown-item>
+                                    <el-dropdown-item command="edit" icon="el-icon-edit">{{ $tp('Edit') }}</el-dropdown-item>
+                                    <el-dropdown-item command="newLink" icon="el-icon-refresh-right">{{ $tp('New link (old one stops working)') }}</el-dropdown-item>
+                                    <el-dropdown-item command="delete" icon="el-icon-delete" divided>{{ $tp('Remove') }}</el-dropdown-item>
+                                </el-dropdown-menu>
+                            </el-dropdown>
+                            </div>
+                        </template>
+                    </el-table-column>
+                </el-table>
+            </el-tab-pane>
         </el-tabs>
+
+        <!-- shared stock link -->
+        <el-dialog :title="feedForm._id ? $tp('Edit link') : $tp('New shared stock link')" :visible.sync="feedDialog" width="460px" append-to-body>
+            <el-form label-width="90px" size="small" @submit.native.prevent>
+                <el-form-item :label="$tp('Used by')" required>
+                    <el-input v-model="feedForm.name" maxlength="80" :placeholder="$tp('Who will use it, for example the sales team AI assistant')" />
+                </el-form-item>
+                <el-form-item :label="$tp('Note')">
+                    <el-input v-model="feedForm.note" maxlength="300" />
+                </el-form-item>
+                <el-form-item :label="$tp('Enabled')">
+                    <el-switch v-model="feedForm.enabled" />
+                </el-form-item>
+            </el-form>
+            <span slot="footer">
+                <el-button size="small" @click="feedDialog = false">{{ $tp('Cancel') }}</el-button>
+                <el-button size="small" type="primary" :loading="saving" @click="saveFeed">{{ $tp('Save') }}</el-button>
+            </span>
+        </el-dialog>
 
         <!-- customer -->
         <el-dialog :title="custForm._id ? $tp('Edit customer') : $tp('Add customer')" :visible.sync="custDialog" width="460px" append-to-body>
@@ -279,12 +345,14 @@ import * as XLSX from 'xlsx-js-style'
 import {
     listStockChatCustomers, addStockChatCustomer, updateStockChatCustomer, newStockChatLink, deleteStockChatCustomer,
     getStockChatLog, listStockChatPrices, addStockChatPrice, updateStockChatPrice, deleteStockChatPrice,
-    importStockChatPrices, getStockChatSettings, saveStockChatSettings, getStockChatPreview
+    importStockChatPrices, getStockChatSettings, saveStockChatSettings, getStockChatPreview,
+    listStockFeedLinks, addStockFeedLink, updateStockFeedLink, newStockFeedLink, deleteStockFeedLink
 } from '@/api/stockChat'
 
 const CURRENCIES = ['AUD', 'HKD', 'CNY', 'USD']
 const blankCustomer = () => ({ _id: null, name: '', phone: '', note: '', enabled: true })
 const blankPrice = () => ({ _id: null, model: '', storage: '', grade: '', price: undefined, currency: 'AUD' })
+const blankFeed = () => ({ _id: null, name: '', note: '', enabled: true })
 
 // Spreadsheet header → field (English or Chinese headers).
 const HEADERS = [
@@ -331,6 +399,12 @@ export default {
             logFor: null,
             log: [],
             logLoading: false,
+            // shared stock links
+            feeds: [],
+            feedLoading: false,
+            feedsLoaded: false,
+            feedDialog: false,
+            feedForm: blankFeed(),
             // settings
             settingsDialog: false,
             settings: { priceNote: '', dailyLimit: 0, hiddenModels: [], fxToAud: { HKD: 0.19, CNY: 0.2128 }, orderHoldHours: 24 }
@@ -364,6 +438,7 @@ export default {
         tab(t) {
             if (t === 'prices' && !this.prices.length) this.loadPrices()
             if (t === 'preview' && !this.preview) this.loadPreview(false)
+            if (t === 'feeds' && !this.feedsLoaded) this.loadFeeds()
         }
     },
     created() {
@@ -618,6 +693,78 @@ export default {
                 this.saving = false
             }
         },
+        // ── shared stock links ──
+        async loadFeeds() {
+            this.feedLoading = true
+            try {
+                const r = await listStockFeedLinks()
+                this.feeds = (r.links || []).map(l => ({ ...l, _saving: false }))
+                this.feedsLoaded = true
+            } finally {
+                this.feedLoading = false
+            }
+        },
+        openFeed(l) {
+            this.feedForm = l ? { _id: l._id, name: l.name, note: l.note || '', enabled: l.enabled } : blankFeed()
+            this.feedDialog = true
+        },
+        async saveFeed() {
+            const f = this.feedForm
+            if (!f.name.trim()) { this.$message.warning(this.$tp('Enter who the link is for')); return }
+            this.saving = true
+            try {
+                const data = { name: f.name, note: f.note, enabled: f.enabled }
+                if (f._id) {
+                    await updateStockFeedLink(f._id, data)
+                    this.$message.success(this.$tp('Saved'))
+                } else {
+                    const r = await addStockFeedLink(data)
+                    this.copyFeed(r.link)
+                }
+                this.feedDialog = false
+                this.loadFeeds()
+            } finally {
+                this.saving = false
+            }
+        },
+        async copyFeed(l) {
+            try {
+                await navigator.clipboard.writeText(l.url)
+                this.$message.success(this.$tp('Link copied'))
+            } catch (e) {
+                this.$alert(l.url, this.$tp('Stock link'))
+            }
+        },
+        async toggleFeed(l, v) {
+            l._saving = true
+            try {
+                await updateStockFeedLink(l._id, { enabled: v })
+                l.enabled = v
+                this.$message.success(v ? this.$tp('Enabled') : this.$tp('Turned off — the link no longer works'))
+            } finally {
+                l._saving = false
+            }
+        },
+        async feedMore(cmd, l) {
+            if (cmd === 'edit') return this.openFeed(l)
+            if (cmd === 'open') return window.open(l.url, '_blank', 'noopener')
+            if (cmd === 'text') return window.open(l.url + '?format=text', '_blank', 'noopener')
+            const ok = (msg, title) => this.$confirm(msg, title, { type: 'warning' }).then(() => true, () => false)
+            if (cmd === 'newLink') {
+                if (!(await ok(this.$tp('Make a new link for {name}? The link they have now stops working.', { name: l.name }), this.$tp('New link')))) return
+                const r = await newStockFeedLink(l._id)
+                l.token = r.link.token
+                l.url = r.link.url
+                this.copyFeed(l)
+                return
+            }
+            if (cmd === 'delete') {
+                if (!(await ok(this.$tp('Remove the link for {name}? It stops working at once.', { name: l.name }), this.$tp('Remove')))) return
+                await deleteStockFeedLink(l._id)
+                this.$message.success(this.$tp('Removed'))
+                this.loadFeeds()
+            }
+        },
         // ── preview ──
         async loadPreview(fresh) {
             this.prevLoading = true
@@ -651,6 +798,7 @@ export default {
 .sch-fx { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .sch-fx-num { width: 110px; }
 .sch-danger { color: #f56c6c; }
+.sch-url { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: monospace; font-size: 12px; color: #606266; }
 .sch-full { width: 100%; }
 .sch-price { display: flex; gap: 8px; }
 .sch-cur { width: 90px; }
