@@ -11,9 +11,12 @@
                 </div>
             </div>
             <div class="sd-spacer" />
+            <el-button v-if="canEditPrices" size="small" plain icon="el-icon-share"
+                @click="priceLinksOpen = true">Shared price links</el-button>
             <el-button size="small" plain type="success" icon="el-icon-download"
                 :loading="exporting" @click="exportCsv">Export</el-button>
         </div>
+        <SharedPriceLinksDialog v-if="canEditPrices" :visible.sync="priceLinksOpen" />
 
         <el-alert v-if="runProblem" :title="runProblem" type="warning" show-icon :closable="false"
             class="sd-alert" />
@@ -189,6 +192,7 @@ import liveStockMixin from './liveStockMixin'
 import priceEditMixin from './priceEditing'
 import PriceCell from './components/PriceCell'
 import PriceQueueZone from './components/PriceQueueZone'
+import SharedPriceLinksDialog from './components/SharedPriceLinksDialog'
 import { getStockSummary, getStockItems, getStockItemPrices, setStockItemArchived } from '@/api/stockMonitor'
 
 const TILES = [
@@ -205,7 +209,7 @@ const TILES = [
 
 export default {
     name: 'PriceMonitoring',
-    components: { ProductThumb, PriceCell, PriceQueueZone },
+    components: { ProductThumb, PriceCell, PriceQueueZone, SharedPriceLinksDialog },
     mixins: [liveStockMixin, priceEditMixin],
     data() {
         return {
@@ -213,6 +217,7 @@ export default {
             loading: false,
             summaryLoading: false,
             exporting: false,
+            priceLinksOpen: false,
 
             snapshotDate: null,
             run: null,

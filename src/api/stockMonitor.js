@@ -134,3 +134,21 @@ export function getLiveStock(itemIds) {
 export function getStockItemSalesTrend(itemId, weeks) {
   return request({ url: `/stock-monitor/item/${itemId}/sales-trend`, method: 'get', params: { weeks }, timeout: 30000 })
 }
+
+// Shared price links (2026-12-15) — private links a colleague's AI assistant
+// searches for our prices on the four lists (public: /parts-prices/<token>).
+export function listPriceLinks() {
+  return request({ url: '/stock-monitor/price-links', method: 'get' })
+}
+export function addPriceLink(data) {
+  return request({ url: '/stock-monitor/price-links', method: 'post', data })
+}
+export function updatePriceLink(id, data) {
+  return request({ url: `/stock-monitor/price-links/${id}`, method: 'put', data })
+}
+export function newPriceLink(id) {
+  return request({ url: `/stock-monitor/price-links/${id}/new-link`, method: 'post' })
+}
+export function deletePriceLink(id) {
+  return request({ url: `/stock-monitor/price-links/${id}`, method: 'delete' })
+}
