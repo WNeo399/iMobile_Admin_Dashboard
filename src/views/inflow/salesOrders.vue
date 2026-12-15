@@ -23,7 +23,7 @@
             <el-button size="small" @click="resetFilters">Reset</el-button>
             <el-button size="small" type="primary" icon="el-icon-search" @click="reload">Search</el-button>
             <el-button v-hasPermi="['inflow:order:create']" size="small" type="primary" plain
-                icon="el-icon-upload2" @click="openCreateOrder">Upload Order</el-button>
+                icon="el-icon-plus" @click="openCreateOrder">New Order</el-button>
         </div>
 
         <el-table v-loading="loading" :data="rows" border size="mini" height="calc(100vh - 210px)" @sort-change="onSort">
@@ -364,6 +364,8 @@
                                         >
                                             <template slot-scope="{ item }">
                                                 <div class="sku-suggestion" :title="item.name">
+                                                    <img v-if="item.imgUrl" :src="item.imgUrl" class="sku-suggestion-img" @error="onSuggestionImgError($event)" />
+                                                    <div v-else class="sku-suggestion-img sku-suggestion-img-ph"><i class="el-icon-picture-outline" /></div>
                                                     <div class="sku-suggestion-info">
                                                         <div class="sku-suggestion-name">{{ item.name }}</div>
                                                         <div class="sku-suggestion-sku">{{ item.sku || 'no SKU' }}</div>
@@ -447,10 +449,11 @@
             </span>
         </el-dialog>
 
-        <!-- Upload Order — create a sales order from an item-list spreadsheet.
-             The file is parsed in the browser; the backend gives it the same
-             shape and side effects as a webhook-ingested order. -->
-        <el-dialog title="Upload Sales Order" :visible.sync="createOrderVisible" width="820px"
+        <!-- New Order — create a sales order by typing its lines, or by
+             importing an item-list spreadsheet into the same (editable) table.
+             The file is parsed in the browser; the backend gives the order the
+             same shape and side effects as a webhook-ingested one. -->
+        <el-dialog title="New Sales Order" :visible.sync="createOrderVisible" width="1060px"
             append-to-body :close-on-click-modal="false">
             <el-form label-position="top" size="small" class="io-up-form" @submit.native.prevent>
                 <div class="io-up-grid">
@@ -477,57 +480,104 @@
             </el-form>
             <input ref="createOrderFile" type="file" accept=".xlsx,.xls,.csv" class="io-up-input" @change="onCreateOrderFile" />
 
-            <!-- No file yet: a full-width drop target doubles as the picker. -->
-            <div v-if="!createOrderRows.length" class="io-up-drop" :class="{ 'io-up-drag': createOrderDragging }"
-                @click="$refs.createOrderFile.click()"
+            <!-- Lines: typed in, or imported from a file (then editable too). -->
+            <div class="io-up-lines-head">
+                <span class="io-up-lines-title">Lines</span>
+                <span class="io-up-filebar-meta">
+                    <b>{{ createOrderValidRows.length }}</b> line{{ createOrderValidRows.length === 1 ? '' : 's' }} ·
+                    <b>{{ createOrderQty.toLocaleString() }}</b> unit{{ createOrderQty === 1 ? '' : 's' }}
+                </span>
+                <span v-if="createOrderFileName" class="io-up-from-file" :title="createOrderFileName">
+                    <i class="el-icon-document" /> {{ createOrderFileName }}<template
+                        v-if="createOrderSkipped"> · {{ createOrderSkipped }} row{{ createOrderSkipped === 1 ? '' : 's' }} skipped</template>
+                </span>
+                <span class="io-spacer" />
+                <el-button v-if="createOrderHasContent" type="text" size="mini" class="io-up-clear" @click="clearOrderLines">Clear</el-button>
+                <el-button size="mini" icon="el-icon-upload2" @click="$refs.createOrderFile.click()">Import from file</el-button>
+            </div>
+            <div class="io-up-lines" :class="{ 'io-up-drag': createOrderDragging }"
                 @dragover.prevent="createOrderDragging = true"
                 @dragleave.prevent="createOrderDragging = false"
                 @drop.prevent="onCreateOrderDrop">
-                <i class="el-icon-upload io-up-drop-icon" />
-                <div class="io-up-drop-title">Drop the item list here, or click to browse</div>
-                <div class="io-up-drop-sub">.xlsx / .xls / .csv — needs <b>Description</b> and <b>Quantity</b> columns; Barcode, Unit Price and sub&nbsp;total are picked up when present</div>
-            </div>
-
-            <template v-else>
-                <!-- Parsed: a file bar with the headline numbers + swap action… -->
-                <div class="io-up-filebar">
-                    <i class="el-icon-document io-up-filebar-icon" />
-                    <div class="io-up-filebar-main">
-                        <div class="io-up-filebar-name" :title="createOrderFileName">{{ createOrderFileName }}</div>
-                        <div class="io-up-filebar-meta">
-                            <b>{{ createOrderRows.length }}</b> line items · <b>{{ createOrderQty.toLocaleString() }}</b> units<span
-                                v-if="createOrderSkipped"> · {{ createOrderSkipped }} row{{ createOrderSkipped === 1 ? '' : 's' }} skipped</span>
-                        </div>
-                    </div>
-                    <el-button size="mini" icon="el-icon-refresh-right" @click="$refs.createOrderFile.click()">Replace file</el-button>
-                </div>
-
-                <!-- …the lines… -->
-                <el-table :data="createOrderRows" size="mini" border stripe max-height="280" class="io-up-table">
-                    <el-table-column type="index" width="46" align="center" />
-                    <el-table-column prop="sku" label="Barcode" width="125" show-overflow-tooltip>
-                        <template slot-scope="s"><span v-if="s.row.sku" class="io-up-mono">{{ s.row.sku }}</span><span v-else class="io-dim">—</span></template>
+                <el-table ref="createOrderTable" :data="createOrderRows" size="mini" border :max-height="330" class="io-up-table io-up-edit">
+                    <el-table-column type="index" width="40" align="center" />
+                    <el-table-column label="Barcode" width="130">
+                        <template slot-scope="s">
+                            <el-input v-model="s.row.sku" size="mini" placeholder="optional" class="io-up-mono-input" />
+                        </template>
                     </el-table-column>
-                    <el-table-column prop="description" label="Description" min-width="230" show-overflow-tooltip />
-                    <el-table-column prop="quantity" label="Qty" width="64" align="right" />
-                    <el-table-column label="Unit Price" width="88" align="right">
-                        <template slot-scope="s">{{ money(s.row.unitPrice) }}</template>
+                    <!-- Our own SKU: search the Zoho products; picking one fills
+                         the SKU and the description. Saved as the line's
+                         dispatch SKU. -->
+                    <el-table-column label="SKU" width="150">
+                        <template slot-scope="s">
+                            <el-autocomplete v-model="s.row.imbSku" size="mini" value-key="sku" class="io-up-mono-input io-up-full"
+                                :fetch-suggestions="fetchSkuSuggestions" :debounce="400" :trigger-on-focus="false"
+                                popper-class="io-sku-suggestions" placeholder="optional"
+                                @select="onPickOrderProduct(s.row, $event)">
+                                <template slot-scope="{ item }">
+                                    <div class="sku-suggestion" :title="item.name">
+                                        <img v-if="item.imgUrl" :src="item.imgUrl" class="sku-suggestion-img" @error="onSuggestionImgError($event)" />
+                                        <div v-else class="sku-suggestion-img sku-suggestion-img-ph"><i class="el-icon-picture-outline" /></div>
+                                        <div class="sku-suggestion-info">
+                                            <div class="sku-suggestion-name">{{ item.name }}</div>
+                                            <div class="sku-suggestion-sku">{{ item.sku || 'no SKU' }}</div>
+                                        </div>
+                                    </div>
+                                </template>
+                            </el-autocomplete>
+                        </template>
                     </el-table-column>
-                    <el-table-column label="Sub total" width="96" align="right">
-                        <template slot-scope="s">{{ money(s.row.subTotal) }}</template>
+                    <el-table-column label="Description" min-width="230">
+                        <template slot-scope="s">
+                            <el-input v-model="s.row.description" size="mini" placeholder="Item description" class="io-up-desc"
+                                :class="{ 'io-up-bad': lineBad(s.row) && !lineHasName(s.row) }" />
+                        </template>
+                    </el-table-column>
+                    <el-table-column label="Qty" width="78" align="right">
+                        <template slot-scope="s">
+                            <el-input v-model="s.row.quantity" size="mini" inputmode="decimal" class="io-up-num"
+                                :class="{ 'io-up-bad': lineBad(s.row) && !(lineNum(s.row.quantity) > 0) }"
+                                @input="s.row.fileSubTotal = null" />
+                        </template>
+                    </el-table-column>
+                    <el-table-column label="Unit Price" width="100" align="right">
+                        <template slot-scope="s">
+                            <el-input v-model="s.row.unitPrice" size="mini" inputmode="decimal" placeholder="0.00" class="io-up-num"
+                                @input="s.row.fileSubTotal = null" @keyup.enter.native="onLinePriceEnter(s.$index)" />
+                        </template>
+                    </el-table-column>
+                    <el-table-column label="Sub total" width="100" align="right">
+                        <template slot-scope="s">
+                            <span :class="{ 'io-dim': lineBlank(s.row) }">{{ money(lineSub(s.row)) }}</span>
+                        </template>
+                    </el-table-column>
+                    <el-table-column width="40" align="center">
+                        <template slot-scope="s">
+                            <el-button type="text" size="mini" icon="el-icon-delete" class="io-up-del" title="Remove line"
+                                @click="removeOrderLine(s.$index)" />
+                        </template>
                     </el-table-column>
                 </el-table>
-
-                <!-- …and an invoice-style totals column. -->
-                <div class="io-up-totals">
-                    <div class="io-up-tot-row"><span>Subtotal</span><span>{{ money(createOrderSubtotal) }}</span></div>
-                    <div class="io-up-tot-row">
-                        <el-checkbox v-model="createOrderForm.includeTax" class="io-up-gst-check">GST (10%)</el-checkbox>
-                        <span :class="{ 'io-dim': !createOrderForm.includeTax }">{{ money(createOrderTax) }}</span>
-                    </div>
-                    <div class="io-up-tot-row io-up-grand"><span>Total</span><span>{{ money(createOrderTotal) }}</span></div>
+                <div class="io-up-add" @click="addOrderLine(true)">
+                    <i class="el-icon-plus" /> Add line
+                    <span class="io-dim">— Enter in Unit Price adds one too · or drop an .xlsx / .csv item list here</span>
                 </div>
-            </template>
+            </div>
+            <div v-if="createOrderBadRows" class="io-up-warn">
+                <i class="el-icon-warning-outline" /> {{ createOrderBadRows }} line{{ createOrderBadRows === 1 ? ' needs' : 's need' }}
+                a description (or barcode / SKU) and a quantity above 0 — fill {{ createOrderBadRows === 1 ? 'it' : 'them' }} in or remove {{ createOrderBadRows === 1 ? 'it' : 'them' }}.
+            </div>
+
+            <!-- Invoice-style totals column. -->
+            <div class="io-up-totals">
+                <div class="io-up-tot-row"><span>Subtotal</span><span>{{ money(createOrderSubtotal) }}</span></div>
+                <div class="io-up-tot-row">
+                    <el-checkbox v-model="createOrderForm.includeTax" class="io-up-gst-check">GST (10%)</el-checkbox>
+                    <span :class="{ 'io-dim': !createOrderForm.includeTax }">{{ money(createOrderTax) }}</span>
+                </div>
+                <div class="io-up-tot-row io-up-grand"><span>Total</span><span>{{ money(createOrderTotal) }}</span></div>
+            </div>
             <span slot="footer">
                 <el-button size="small" @click="createOrderVisible = false">Cancel</el-button>
                 <el-button type="primary" size="small" :loading="createOrderSaving"
@@ -609,11 +659,23 @@ export default {
             const start = (this.liPage - 1) * this.liPageSize
             return items.slice(start, start + this.liPageSize)
         },
+        // The lines that will be sent: a description or barcode and a
+        // quantity above 0 (fully blank rows are simply ignored).
+        createOrderValidRows() {
+            return this.createOrderRows.filter(r => !this.lineBlank(r) && !this.lineBad(r))
+        },
+        // Started but unusable lines — they block Create Order until fixed.
+        createOrderBadRows() {
+            return this.createOrderRows.filter(r => this.lineBad(r)).length
+        },
+        createOrderHasContent() {
+            return this.createOrderRows.some(r => !this.lineBlank(r)) || !!this.createOrderFileName
+        },
         createOrderQty() {
-            return this.createOrderRows.reduce((s, r) => s + (Number(r.quantity) || 0), 0)
+            return this.createOrderValidRows.reduce((s, r) => s + this.lineNum(r.quantity), 0)
         },
         createOrderSubtotal() {
-            return this.round2(this.createOrderRows.reduce((s, r) => s + (Number(r.subTotal) || 0), 0))
+            return this.round2(this.createOrderValidRows.reduce((s, r) => s + this.lineSub(r), 0))
         },
         // GST is 10% of the subtotal when included; the checkbox turns it
         // off entirely for tax-free orders.
@@ -626,7 +688,7 @@ export default {
         canSubmitCreateOrder() {
             const f = this.createOrderForm
             return !!(f.invoiceNumber.trim() && String(f.vendor || '').trim() &&
-                String(f.customerName || '').trim() && this.createOrderRows.length)
+                String(f.customerName || '').trim() && this.createOrderValidRows.length && !this.createOrderBadRows)
         }
     },
     created() {
@@ -991,7 +1053,9 @@ export default {
                 const res = await searchProducts(q)
                 if (!res || !res.success) { cb([]); return }
                 cb((Array.isArray(res.data) ? res.data : []).map(p => ({
-                    name: p.name || p.product_name || p.title || '',
+                    // Zoho Commerce sends names HTML-encoded (13&quot; → 13")
+                    name: this.decodeEntities(p.name || p.product_name || p.title || ''),
+                    imgUrl: this.productImage(p),
                     sku: p.sku
                         || (Array.isArray(p.skus) && p.skus[0] && p.skus[0].sku)
                         || (p.variants && p.variants[0] && p.variants[0].sku)
@@ -1001,9 +1065,27 @@ export default {
                 cb([])
             }
         },
+        // The product's first image on the store, 100×100 (same source as
+        // the Purchase Order picker); a broken image just hides itself.
+        productImage(p) {
+            const BASE = 'https://www.imobilestore.com.au'
+            const abs = (path) => !path ? '' : /^https?:\/\//i.test(path) ? path : BASE + (path.startsWith('/') ? '' : '/') + path
+            const d = Array.isArray(p.documents) && p.documents[0]
+            if (d && d.file_name && d.document_id) return `${BASE}/product-images/${d.file_name}/${d.document_id}/100x100`
+            const i = Array.isArray(p.images) && p.images[0]
+            if (i) return abs(i.image_url || i.url || i.path || i.image_path || '')
+            return abs(p.image_url || p.image || p.image_path || '')
+        },
+        onSuggestionImgError(e) { if (e && e.target) e.target.style.display = 'none' },
+        decodeEntities(str) {
+            if (!str) return ''
+            const el = document.createElement('textarea')
+            el.innerHTML = String(str)
+            return el.value
+        },
         statusTag(s) { return { unpaid: 'danger', partial: 'warning', paid: 'success', credit: 'info' }[s] || 'info' },
         statusLabel(s) { return { unpaid: 'Unpaid', partial: 'Partial', paid: 'Paid', credit: 'Credit' }[s] || s },
-        // ── Upload Order (create a sales order from a spreadsheet) ────
+        // ── New Order (type the lines, or import a spreadsheet) ───────
         openCreateOrder() {
             const d = new Date(); const p = n => String(n).padStart(2, '0')
             this.createOrderForm = {
@@ -1011,11 +1093,66 @@ export default {
                 invoiceDate: `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`,
                 includeTax: true
             }
-            this.createOrderRows = []
+            this.createOrderRows = [this.newOrderLine()]
             this.createOrderSkipped = 0
             this.createOrderFileName = ''
             this.createOrderVisible = true
             if (this.$refs.createOrderFile) this.$refs.createOrderFile.value = ''
+        },
+        // One editable line. quantity / unitPrice hold what was typed;
+        // fileSubTotal is an imported file's own sub total, kept until the
+        // line's quantity or price is edited.
+        newOrderLine(v = {}) {
+            return {
+                sku: v.sku || '', imbSku: v.imbSku || '', itemNo: v.itemNo || '', description: v.description || '',
+                quantity: v.quantity == null ? '' : v.quantity,
+                unitPrice: v.unitPrice == null ? '' : v.unitPrice,
+                fileSubTotal: v.fileSubTotal == null ? null : v.fileSubTotal
+            }
+        },
+        // " $1,925.00 " → 1925 (keeps a leading minus for credits); blank → 0.
+        lineNum(v) {
+            const n = Number(String(v == null ? '' : v).replace(/[^0-9.\-]/g, ''))
+            return isFinite(n) ? n : 0
+        },
+        lineHasName(r) { return !!(String(r.sku || '').trim() || String(r.imbSku || '').trim() || String(r.description || '').trim()) },
+        // A product picked in the SKU column fills the SKU and the description.
+        onPickOrderProduct(row, item) {
+            row.imbSku = (item && item.sku) || ''
+            if (item && item.name) row.description = item.name
+            if (item && !item.sku) this.$message.warning('That product has no SKU in Zoho — only the description was filled in.')
+        },
+        lineBlank(r) {
+            return !this.lineHasName(r) && !String(r.quantity == null ? '' : r.quantity).trim() &&
+                !String(r.unitPrice == null ? '' : r.unitPrice).trim()
+        },
+        lineBad(r) { return !this.lineBlank(r) && !(this.lineHasName(r) && this.lineNum(r.quantity) > 0) },
+        lineSub(r) {
+            return r.fileSubTotal != null ? r.fileSubTotal : this.round2(this.lineNum(r.quantity) * this.lineNum(r.unitPrice))
+        },
+        addOrderLine(focus) {
+            this.createOrderRows.push(this.newOrderLine())
+            if (focus) this.focusLastLine()
+        },
+        // Enter in the last line's Unit Price starts the next line.
+        onLinePriceEnter(index) {
+            if (index === this.createOrderRows.length - 1) this.addOrderLine(true)
+        },
+        focusLastLine() {
+            this.$nextTick(() => {
+                const t = this.$refs.createOrderTable
+                const inputs = t && t.$el ? t.$el.querySelectorAll('.io-up-desc input') : []
+                if (inputs.length) inputs[inputs.length - 1].focus()
+            })
+        },
+        removeOrderLine(index) {
+            this.createOrderRows.splice(index, 1)
+            if (!this.createOrderRows.length) this.createOrderRows.push(this.newOrderLine())
+        },
+        clearOrderLines() {
+            this.createOrderRows = [this.newOrderLine()]
+            this.createOrderFileName = ''
+            this.createOrderSkipped = 0
         },
         onCreateOrderFile(e) {
             const file = e.target.files && e.target.files[0]
@@ -1027,9 +1164,6 @@ export default {
             if (file) this.parseCreateOrderFile(file)
         },
         async parseCreateOrderFile(file) {
-            this.createOrderFileName = file.name
-            this.createOrderRows = []
-            this.createOrderSkipped = 0
             // Reset the input so picking the same file again re-fires change.
             if (this.$refs.createOrderFile) this.$refs.createOrderFile.value = ''
             try {
@@ -1070,13 +1204,27 @@ export default {
                     if ((!sku && !description) || quantity <= 0) { skipped++; continue }
                     const unitPrice = this.round2(priceKey ? moneyNum(r[priceKey]) : 0)
                     const rawSub = subKey ? String(r[subKey]).trim() : ''
-                    parsed.push({
+                    parsed.push(this.newOrderLine({
                         sku, itemNo, description, quantity, unitPrice,
-                        subTotal: this.round2(rawSub ? moneyNum(rawSub) : quantity * unitPrice)
-                    })
+                        fileSubTotal: rawSub ? this.round2(moneyNum(rawSub)) : null
+                    }))
                 }
                 if (!parsed.length) { this.$message.warning('No usable rows — every row needs a positive Quantity and a Barcode or Description.'); return }
-                this.createOrderRows = parsed
+                // Lines already typed: replace them, or add the file's below.
+                const typed = this.createOrderRows.filter(r => !this.lineBlank(r))
+                let keep = []
+                if (typed.length) {
+                    const choice = await this.$confirm(
+                        `The order already has ${typed.length} line${typed.length === 1 ? '' : 's'}. Replace ${typed.length === 1 ? 'it' : 'them'} with the ${parsed.length} from ${file.name}, or add the file's lines below?`,
+                        'Import lines', {
+                            confirmButtonText: 'Replace', cancelButtonText: 'Add below',
+                            distinguishCancelAndClose: true, type: 'warning'
+                        }).then(() => 'replace', action => (action === 'cancel' ? 'add' : null))
+                    if (!choice) return
+                    if (choice === 'add') keep = typed
+                }
+                this.createOrderRows = [...keep, ...parsed]
+                this.createOrderFileName = file.name
                 this.createOrderSkipped = skipped
                 if (!priceKey) this.$message.warning('No Unit Price column found — all prices imported as $0.')
             } catch (err) {
@@ -1094,7 +1242,15 @@ export default {
                     customerName: String(f.customerName || '').trim(),
                     invoiceDate: f.invoiceDate || undefined,
                     tax: this.createOrderTax,
-                    lineItems: this.createOrderRows
+                    lineItems: this.createOrderValidRows.map(r => ({
+                        sku: String(r.sku || '').trim(),
+                        imbSku: String(r.imbSku || '').trim(),
+                        itemNo: String(r.itemNo || '').trim(),
+                        description: String(r.description || '').trim(),
+                        quantity: this.lineNum(r.quantity),
+                        unitPrice: this.round2(this.lineNum(r.unitPrice)),
+                        subTotal: this.lineSub(r)
+                    }))
                 })
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 const bits = [`Order ${r.invoiceNumber} created — ${r.lines} line items, ${this.money(r.totalAmount)}`]
@@ -1210,36 +1366,47 @@ export default {
     .el-form-item { margin-bottom: 12px; }
     ::v-deep .el-form-item__label { padding-bottom: 2px; line-height: 1.4; }
 }
-// The drop zone is the whole "no file yet" state — click or drop.
-.io-up-drop {
-    border: 1px dashed #c0c4cc;
-    border-radius: 8px;
-    background: #fafbfc;
-    padding: 30px 24px;
-    text-align: center;
-    cursor: pointer;
-    transition: border-color .15s, background .15s;
-    &:hover { border-color: #409EFF; background: #f5f9ff; }
-}
-.io-up-drag { border-color: #409EFF; background: #ecf5ff; }
-.io-up-drop-icon { font-size: 34px; color: #c0c4cc; .io-up-drop:hover &, .io-up-drag & { color: #409EFF; } }
-.io-up-drop-title { margin-top: 8px; font-size: 14px; color: #606266; font-weight: 500; }
-.io-up-drop-sub { margin-top: 4px; font-size: 12px; color: #909399; line-height: 1.6; }
-// Parsed-file bar above the preview table.
-.io-up-filebar {
+// Lines: a header bar (counts, imported file, Clear / Import from file)…
+.io-up-lines-head {
     display: flex; align-items: center; gap: 10px;
-    padding: 8px 12px; margin-bottom: 8px;
-    border: 1px solid #ebeef5; border-radius: 6px; background: #fafbfc;
+    margin: 2px 0 6px;
 }
-.io-up-filebar-icon { font-size: 22px; color: #409EFF; }
-.io-up-filebar-main { flex: 1; min-width: 0; }
-.io-up-filebar-name {
-    font-size: 13px; font-weight: 600; color: #303133;
+.io-up-lines-title { font-size: 13px; font-weight: 600; color: #303133; }
+.io-up-filebar-meta { font-size: 12px; color: #909399; b { color: #606266; } }
+.io-up-from-file {
+    font-size: 12px; color: #409EFF; max-width: 300px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.io-up-filebar-meta { font-size: 12px; color: #909399; b { color: #606266; } }
-.io-up-mono { font-family: Menlo, Consolas, monospace; font-size: 12px; }
+.io-up-clear { color: #909399; padding: 0 4px; }
+// …the editable table, which is also a drop target for an item-list file…
+.io-up-lines {
+    border-radius: 6px;
+    outline: 2px dashed transparent; outline-offset: 2px;
+    transition: outline-color .15s, background .15s;
+}
+.io-up-drag { outline-color: #409EFF; background: #ecf5ff; }
 .io-up-table { width: 100%; }
+.io-up-edit {
+    ::v-deep .el-table__cell { padding: 3px 0; }
+    ::v-deep .el-input__inner { border-color: transparent; background: transparent; padding: 0 6px; }
+    ::v-deep .el-input__inner:hover { border-color: #dcdfe6; }
+    ::v-deep .el-input__inner:focus { border-color: #409EFF; background: #fff; }
+}
+.io-up-mono-input ::v-deep .el-input__inner { font-family: Menlo, Consolas, monospace; font-size: 12px; }
+.io-up-num ::v-deep .el-input__inner { text-align: right; }
+.io-up-edit .io-up-bad ::v-deep .el-input__inner { border-color: #f56c6c; background: #fef0f0; }
+.io-up-del { color: #c0c4cc; padding: 0; &:hover { color: #f56c6c; } }
+// …an "Add line" row under it…
+.io-up-add {
+    padding: 7px 10px; margin-top: -1px;
+    border: 1px dashed #dcdfe6; border-radius: 0 0 4px 4px;
+    font-size: 12px; color: #409EFF; cursor: pointer;
+    &:hover { background: #f5f9ff; border-color: #409EFF; }
+    i { margin-right: 4px; }
+    .io-dim { margin-left: 4px; }
+}
+// …and a note when a started line can't be sent yet.
+.io-up-warn { margin-top: 8px; font-size: 12px; color: #e6a23c; i { margin-right: 4px; } }
 // Invoice-style totals column, right-aligned under the table.
 .io-up-totals { display: flex; flex-direction: column; align-items: flex-end; margin-top: 10px; }
 .io-up-tot-row {
@@ -1265,8 +1432,13 @@ export default {
    because Element UI teleports the dropdown outside the component root. */
 .io-sku-suggestions { min-width: 460px !important; width: auto !important; }
 .io-sku-suggestions li { line-height: normal !important; padding: 6px 14px !important; }
-.io-sku-suggestions .sku-suggestion { padding: 4px 0; }
-.io-sku-suggestions .sku-suggestion-info { min-width: 0; line-height: 1.4; }
+.io-sku-suggestions .sku-suggestion { display: flex; align-items: center; gap: 10px; padding: 4px 0; min-width: 0; }
+.io-sku-suggestions .sku-suggestion-img {
+    width: 40px; height: 40px; flex-shrink: 0; border-radius: 4px;
+    object-fit: cover; background: #f5f7fa; border: 1px solid #ebeef5;
+}
+.io-sku-suggestions .sku-suggestion-img-ph { display: flex; align-items: center; justify-content: center; color: #c0c4cc; font-size: 18px; }
+.io-sku-suggestions .sku-suggestion-info { flex: 1; min-width: 0; overflow: hidden; line-height: 1.4; }
 .io-sku-suggestions .sku-suggestion-name {
     font-weight: 500; font-size: 13px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
