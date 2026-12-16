@@ -30,6 +30,16 @@ const isRouteAllowed = (to) => {
   })
 }
 
+// iMobile Warehouse Staff (2026-12-16): an account holding ONLY this role
+// lives on the PDA picking page — no other page, no sidebar. Anything else
+// it opens (home, a bookmarked page, 401 / 404) lands on /pick. Combined with
+// another role it keeps that role's pages as usual.
+const PICK_PAGE = '/pick'
+const isPickOnly = () => {
+  const roles = store.getters.roles || []
+  return roles.length > 0 && roles.every(r => r === 'imobile-warehouse-staff')
+}
+
 router.beforeEach((to, from, next) => {
   NProgress.start()
   if (getToken()) {
@@ -56,6 +66,9 @@ router.beforeEach((to, from, next) => {
             next({ path: '/login' })
           })
         })
+      } else if (isPickOnly() && to.path !== PICK_PAGE) {
+        next({ path: PICK_PAGE, replace: true })
+        NProgress.done()
       } else if (isRouteAllowed(to)) {
         next()
       } else {

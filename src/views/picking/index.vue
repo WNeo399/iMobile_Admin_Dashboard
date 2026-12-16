@@ -1,0 +1,912 @@
+<template>
+    <!-- Warehouse picking on a PDA (2026-11-16): full screen, no sidebar. The
+         PDA's scanner types into the scan box and presses Enter. -->
+    <div class="pk" @click="refocus">
+        <header class="pk-head">
+            <div class="pk-title">
+                <i class="el-icon-s-order" /> {{ $tp('Picking') }}
+                <span v-if="screen === 'pick'" class="pk-timer">{{ elapsed }}</span>
+            </div>
+            <div class="pk-user">
+                <span class="pk-username">{{ username }}</span>
+                <!-- English / 中文 (2026-12-16): one tap switches, remembered like the navbar's -->
+                <button type="button" class="pk-lang" :title="$i18n.locale === 'zh' ? 'English' : '中文'" @click.stop="switchLang">
+                    {{ $i18n.locale === 'zh' ? 'EN' : '中文' }}
+                </button>
+                <button type="button" class="pk-out" @click.stop="logout">{{ $tp('Log out') }}</button>
+            </div>
+        </header>
+
+        <div v-if="!allowed" class="pk-center">
+            <p>{{ $tp('This account can not pick orders') }}</p>
+        </div>
+
+        <template v-else>
+            <!-- scan box: every screen but "done" -->
+            <!-- finding an order the box starts with "SO-" (2026-12-16): the
+                 picker types / scans the number after it -->
+            <form v-if="screen !== 'done'" class="pk-scan" @submit.prevent="onScan">
+                <input ref="scan" v-model="scanText" :inputmode="keyboard ? 'text' : 'none'" autocomplete="off" autocapitalize="characters"
+                    spellcheck="false" :placeholder="screen === 'pick' ? $tp('Scan an item') : $tp('Scan or type the order number')"
+                    :disabled="busy">
+                <button type="button" :class="['pk-kb', { on: keyboard }]" :title="$tp('Keyboard')" @click.stop="toggleKeyboard">
+                    <i class="el-icon-edit" />
+                </button>
+                <button type="submit" class="pk-go" :disabled="busy || !hasCode">{{ screen === 'pick' ? $tp('Add') : $tp('Find') }}</button>
+            </form>
+            <div v-if="flash.text" :class="['pk-flash', flash.type]">{{ flash.text }}</div>
+
+            <!-- ── find ── -->
+            <main v-if="screen === 'find'" class="pk-body">
+                <div v-if="saved" class="pk-resume" @click.stop="resume">
+                    <i class="el-icon-time" />
+                    {{ $tp('Unfinished pick: {no} — tap to carry on', { no: saved.order.number }) }}
+                    <button type="button" class="pk-link" @click.stop="discardSaved">{{ $tp('Discard') }}</button>
+                </div>
+                <!-- unfinished picks kept on the server (2026-12-16): carried on from any PDA -->
+                <template v-if="serverUnfinished.length">
+                    <div class="pk-section">{{ $tp('Unfinished picks') }}</div>
+                    <button v-for="u in serverUnfinished" :key="u._id" type="button" class="pk-cand pk-unfinished"
+                        @click.stop="open({ source: u.source, id: u.orderId, number: u.orderNumber }, { carryOn: true })">
+                        <div class="pk-cand-top">
+                            <span><b>{{ u.orderNumber }}</b> <span :class="['pk-src', u.source]">{{ u.source === 'zoho' ? 'Zoho' : 'InFlow' }}</span></span>
+                            <b>{{ u.totals.picked }} / {{ u.totals.ordered }}</b>
+                        </div>
+                        <div class="pk-muted pk-ellipsis">{{ u.customer }} · {{ $tp('Started {t}', { t: dateTime(u.startedAt) }) }}</div>
+                        <div class="pk-carry">{{ $tp('Tap to carry on') }}</div>
+                    </button>
+                </template>
+                <div class="pk-section">{{ $tp('My picks today') }}</div>
+                <div v-if="!mine.length" class="pk-muted">{{ $tp('None yet') }}</div>
+                <div v-for="p in mine" :key="p._id" class="pk-row">
+                    <div>
+                        <b>{{ p.orderNumber }}</b> <span :class="['pk-src', p.source]">{{ p.source === 'zoho' ? 'Zoho' : 'InFlow' }}</span>
+                        <div class="pk-muted">{{ p.customer }}</div>
+                    </div>
+                    <div class="pk-right">
+                        <div>{{ time(p.submittedAt) }}</div>
+                        <div :class="p.complete ? 'pk-ok' : 'pk-warn'">{{ p.totals.picked }}/{{ p.totals.ordered }}<template v-if="!p.complete"> · {{ $tp('{n} short', { n: p.totals.short }) }}</template></div>
+                    </div>
+                </div>
+            </main>
+
+            <!-- ── several orders matched ── -->
+            <main v-else-if="screen === 'choose'" class="pk-body">
+                <div class="pk-section">{{ $tp('Which order?') }}</div>
+                <button v-for="c in candidates" :key="c.source + c.id" type="button" class="pk-cand" @click.stop="choose(c)">
+                    <div><b>{{ c.number }}</b> <span :class="['pk-src', c.source]">{{ c.source === 'zoho' ? 'Zoho' : 'InFlow' }}</span></div>
+                    <div class="pk-muted">{{ c.customer }} · {{ c.date }}</div>
+                    <div v-if="c.lastPick" class="pk-warn">{{ $tp('Picked by {by} at {t}', { by: c.lastPick.by, t: dateTime(c.lastPick.at) }) }}</div>
+                    <div v-if="c.picking && c.picking.by === myName" class="pk-warn">{{ $tp('Your unfinished pick since {t}', { t: time(c.picking.at) }) }}</div>
+                    <div v-else-if="c.picking && c.picking.locked" class="pk-warn"><i class="el-icon-lock" /> {{ $tp('Locked — {by} is picking it since {t}', { by: c.picking.by, t: time(c.picking.at) }) }}</div>
+                </button>
+                <button type="button" class="pk-btn" @click.stop="reset">{{ $tp('Back') }}</button>
+            </main>
+
+            <!-- ── picking ── -->
+            <main v-else-if="screen === 'pick'" class="pk-body pk-picking">
+                <!-- pinned while the lines scroll (2026-12-16): which order, how far -->
+                <div class="pk-order">
+                    <div class="pk-order-top">
+                        <b>{{ order.number }}</b> <span :class="['pk-src', order.source]">{{ order.source === 'zoho' ? 'Zoho' : 'InFlow' }}</span>
+                        <span class="pk-count">{{ pickedUnits }} / {{ orderedUnits }}<template v-if="shortUnits"> · <span class="pk-warn">{{ $tp('{n} short', { n: shortUnits }) }}</span></template></span>
+                    </div>
+                    <div class="pk-progress"><span :style="{ width: progress + '%' }" /></div>
+                    <div class="pk-muted pk-ellipsis">{{ order.customer }} · {{ $tp('Started {t}', { t: time(startedAt) }) }}</div>
+                </div>
+                <div v-if="previous.length" class="pk-warn pk-prev">
+                    <i class="el-icon-warning-outline" /> {{ $tp('Already picked by {by} at {t}', { by: previous[0].picker, t: dateTime(previous[0].submittedAt) }) }}
+                </div>
+                <div v-for="p in inProgress" :key="p._id" class="pk-warn pk-prev">
+                    <i class="el-icon-warning-outline" /> {{ $tp('Also being picked by {by} since {t}', { by: p.picker, t: time(p.startedAt) }) }}
+                </div>
+
+                <div v-for="l in sortedLines" :key="l.key" :ref="'line-' + l.key" :class="['pk-line', lineState(l), { hit: l.key === lastHit }]">
+                    <div class="pk-line-top">
+                        <span class="pk-bin">{{ l.location || $tp('No bin') }}</span>
+                        <span class="pk-qty"><b>{{ l.picked }}</b> / {{ l.qty }}</span>
+                    </div>
+                    <div class="pk-name">{{ l.name }}</div>
+                    <div class="pk-sku">{{ l.sku }}<template v-if="l.barcode && l.barcode !== l.sku"> · {{ l.barcode }}</template></div>
+                    <div v-if="l.reason && l.picked < l.qty" class="pk-reason">{{ $tp('Short') }}: {{ $tp(l.reason) }}</div>
+                    <div class="pk-actions">
+                        <button type="button" class="pk-step" :disabled="l.picked <= 0" @click.stop="step(l, -1)">−</button>
+                        <button type="button" class="pk-step" :disabled="l.picked >= l.qty" @click.stop="step(l, 1)">+</button>
+                        <button type="button" class="pk-small" :disabled="l.picked >= l.qty" @click.stop="pickAll(l)">{{ $tp('All') }}</button>
+                        <button type="button" class="pk-small pk-short-btn" :disabled="l.picked >= l.qty" @click.stop="askShort(l)">{{ $tp('Short') }}</button>
+                    </div>
+                </div>
+            </main>
+
+            <!-- ── status (2026-12-16): an order someone else has open (locked), or
+                 one already picked — who, when, how much; anyone may look ── -->
+            <main v-else-if="screen === 'status' && status" class="pk-body">
+                <div class="pk-st-order">
+                    <b>{{ status.order.number }}</b> <span :class="['pk-src', status.order.source]">{{ status.order.source === 'zoho' ? 'Zoho' : 'InFlow' }}</span>
+                    <div class="pk-muted pk-ellipsis">{{ status.order.customer }}</div>
+                </div>
+
+                <div v-if="lockedByOther" class="pk-lock">
+                    <div class="pk-lock-title"><i class="el-icon-lock" /> {{ $tp('Locked — {by} is picking this order', { by: status.open.by }) }}</div>
+                    <div>{{ $tp('Since {t} · {p} of {n} picked', { t: time(status.open.since), p: status.open.totals.picked, n: status.open.totals.ordered }) }}</div>
+                    <div class="pk-muted">{{ $tp('Free again at {t} if nothing more is scanned, or a supervisor can release it', { t: dateTime(status.open.until) }) }}</div>
+                </div>
+
+                <template v-if="status.lastPick">
+                    <div class="pk-st-head">
+                        <div>
+                            <b>{{ $tp('Picked by {by}', { by: status.lastPick.picker }) }}</b>
+                            <div class="pk-muted">{{ dateTime(status.lastPick.submittedAt) }}<template v-if="status.picks > 1"> · {{ $tp('picked {n} times, this is the latest', { n: status.picks }) }}</template></div>
+                        </div>
+                        <span :class="['pk-tag', status.lastPick.complete ? 'ok' : 'warn']">
+                            {{ status.lastPick.complete ? $tp('Complete') : $tp('{n} short', { n: status.lastPick.totals.short }) }}
+                        </span>
+                    </div>
+                    <div class="pk-count-line">{{ $tp('{p} of {t} picked', { p: status.lastPick.totals.picked, t: status.lastPick.totals.ordered }) }}</div>
+                    <div v-for="l in status.lastPick.lines" :key="l.key" :class="['pk-st-line', { short: l.short }]">
+                        <div class="pk-line-top">
+                            <span class="pk-bin pk-bin-sm">{{ l.location || $tp('No bin') }}</span>
+                            <span class="pk-qty-sm"><b>{{ l.picked }}</b> / {{ l.ordered }}</span>
+                        </div>
+                        <div class="pk-name">{{ l.name }}</div>
+                        <div class="pk-sku">{{ l.sku }}</div>
+                        <div v-if="l.short" class="pk-reason">{{ $tp('Short') }}: {{ $tp(l.reason) }}</div>
+                    </div>
+                </template>
+                <div v-else-if="!lockedByOther" class="pk-muted">{{ $tp('Not picked yet') }}</div>
+
+                <div class="pk-st-foot">
+                    <button type="button" class="pk-btn" @click.stop="reset">{{ $tp('Back') }}</button>
+                    <button v-if="!lockedByOther" type="button" class="pk-btn pk-primary" :disabled="busy" @click.stop="pickAgain">
+                        {{ status.lastPick ? $tp('Pick again') : $tp('Start picking') }}
+                    </button>
+                </div>
+            </main>
+
+            <!-- ── done ── -->
+            <main v-else-if="screen === 'done'" class="pk-body pk-center">
+                <i class="el-icon-circle-check pk-big-ok" />
+                <h3>{{ $tp('Pick submitted') }}</h3>
+                <p>{{ done.orderNumber }} · {{ dateTime(done.submittedAt) }}</p>
+                <p :class="done.complete ? 'pk-ok' : 'pk-warn'">
+                    {{ $tp('{p} of {t} picked', { p: done.totals.picked, t: done.totals.ordered }) }}<template v-if="!done.complete"> · {{ $tp('{n} short', { n: done.totals.short }) }}</template>
+                </p>
+                <button type="button" class="pk-btn pk-primary" @click.stop="reset">{{ $tp('Next order') }}</button>
+            </main>
+
+            <footer v-if="screen === 'pick'" class="pk-foot">
+                <button type="button" class="pk-btn" @click.stop="exitPick">{{ $tp('Exit') }}</button>
+                <button type="button" class="pk-btn pk-primary" :disabled="busy" @click.stop="startSubmit">{{ $tp('Submit pick') }}</button>
+            </footer>
+        </template>
+
+        <!-- short reason -->
+        <div v-if="shortFor" class="pk-modal" @click.stop>
+            <div class="pk-sheet">
+                <h4>{{ $tp('Why is it short?') }}</h4>
+                <p class="pk-muted">{{ shortFor.sku }} · {{ $tp('{n} not picked', { n: shortFor.qty - shortFor.picked }) }}</p>
+                <button v-for="r in reasons" :key="r" type="button" :class="['pk-reason-btn', { on: shortFor.reason === r }]" @click="setShort(r)">{{ $tp(r) }}</button>
+                <button type="button" class="pk-btn" @click="shortFor = null">{{ $tp('Cancel') }}</button>
+            </div>
+        </div>
+
+        <!-- submit with short lines -->
+        <div v-if="confirmOpen" class="pk-modal" @click.stop>
+            <div class="pk-sheet">
+                <h4>{{ $tp('{n} line(s) not fully picked', { n: openLines.length }) }}</h4>
+                <div v-for="l in openLines" :key="l.key" class="pk-open">
+                    <div><b>{{ l.sku }}</b> · {{ l.picked }} / {{ l.qty }}</div>
+                    <select v-model="l.reason" class="pk-select">
+                        <option value="">{{ $tp('Why is it short?') }}</option>
+                        <option v-for="r in reasons" :key="r" :value="r">{{ $tp(r) }}</option>
+                    </select>
+                </div>
+                <div class="pk-sheet-foot">
+                    <button type="button" class="pk-btn" @click="confirmOpen = false">{{ $tp('Keep picking') }}</button>
+                    <button type="button" class="pk-btn pk-primary" :disabled="busy || openLines.some(l => !l.reason)" @click="submit">{{ $tp('Submit') }}</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</template>
+
+<script>
+import { findPickOrder, startPick, submitPick, sendPickProgress, discardPick, getMyPicks, getPickStatus } from '@/api/picking'
+import { setLanguage } from '@/lang'
+
+// user 2026-12-16: "Damaged" out, "Cancelled" in (the server sends the list too)
+const DEFAULT_REASONS = ['Out of stock', 'Cannot find it', 'Cancelled', 'Not a stock item', 'Other']
+const codeKey = v => String(v == null ? '' : v).replace(/\s+/g, '').toUpperCase()
+
+// The order box starts with "SO-". The SO paper's barcode carries "SO-" too,
+// so a scan lands as "SO-SO-95000": any run of leading "SO-" / "SO" (typed
+// again, scanned, any case) collapses to the one prefix. Deleting the prefix
+// puts it back.
+const ORDER_PREFIX = 'SO-'
+const orderRest = v => String(v == null ? '' : v).replace(/^\s*(?:SO\s*-?\s*)+/i, '').replace(/^\s+/, '')
+const withOrderPrefix = v => ORDER_PREFIX + orderRest(v)
+// What is looked up: "SO-<number>"; a packing slip (P27505) or an invoice
+// (INV-158011) scanned into the box goes as itself.
+const orderCode = v => {
+    const rest = orderRest(v).trim()
+    if (!rest) return ''
+    return /^(P-?\d+|INV-?\d+)$/i.test(rest) ? rest : ORDER_PREFIX + rest
+}
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
+
+let audio = null
+function beep(ok) {
+    try {
+        audio = audio || new (window.AudioContext || window.webkitAudioContext)()
+        const tones = ok ? [[880, 0.08]] : [[220, 0.18], [180, 0.22]]
+        let t = audio.currentTime
+        for (const [f, d] of tones) {
+            const o = audio.createOscillator()
+            const g = audio.createGain()
+            o.frequency.value = f
+            o.type = ok ? 'sine' : 'square'
+            g.gain.value = 0.15
+            o.connect(g).connect(audio.destination)
+            o.start(t)
+            o.stop(t + d)
+            t += d + 0.05
+        }
+    } catch (e) { /* no audio */ }
+    try { navigator.vibrate && navigator.vibrate(ok ? 40 : [120, 60, 120]) } catch (e) { /* no vibration */ }
+}
+
+export default {
+    name: 'PickingPda',
+    data() {
+        return {
+            screen: 'find', // find | choose | pick | done
+            scanText: ORDER_PREFIX,
+            keyboard: false,
+            busy: false,
+            flash: { text: '', type: '' },
+            flashTimer: null,
+            mine: [],
+            unfinished: [],
+            candidates: [],
+            status: null,
+            order: null,
+            lines: [],
+            previous: [],
+            inProgress: [],
+            reasons: DEFAULT_REASONS,
+            startedAt: null,
+            clientId: '',
+            lastHit: '',
+            shortFor: null,
+            confirmOpen: false,
+            done: null,
+            saved: null,
+            now: Date.now(),
+            ticker: null,
+            syncTimer: null
+        }
+    },
+    computed: {
+        username() {
+            return this.$store.getters.nickName || this.$store.getters.name || ''
+        },
+        allowed() {
+            return this.$auth.hasPermi('pick:order:pick')
+        },
+        // the status screen's order is open on someone else's PDA (locked)
+        lockedByOther() {
+            const o = this.status && this.status.open
+            return !!(o && o.locked && !o.mine)
+        },
+        myName() {
+            return this.$store.getters.name || ''
+        },
+        // the server's unfinished picks, less the one this PDA already holds
+        serverUnfinished() {
+            const own = this.saved && this.saved.clientId
+            return this.unfinished.filter(u => u.clientId !== own)
+        },
+        storeKey() {
+            return 'pick-progress:' + (this.$store.getters.name || '')
+        },
+        // still to pick first (shelf order), finished lines sink
+        sortedLines() {
+            return this.lines.slice().sort((a, b) => (a.picked >= a.qty) - (b.picked >= b.qty) || a.seq - b.seq)
+        },
+        orderedUnits() { return this.lines.reduce((n, l) => n + l.qty, 0) },
+        pickedUnits() { return this.lines.reduce((n, l) => n + l.picked, 0) },
+        shortUnits() { return this.lines.filter(l => l.reason).reduce((n, l) => n + (l.qty - l.picked), 0) },
+        progress() { return this.orderedUnits ? Math.round(100 * this.pickedUnits / this.orderedUnits) : 0 },
+        openLines() { return this.lines.filter(l => l.picked < l.qty) },
+        elapsed() {
+            if (!this.startedAt) return ''
+            const s = Math.max(0, Math.floor((this.now - new Date(this.startedAt).getTime()) / 1000))
+            const pad = n => String(n).padStart(2, '0')
+            // a pick carried on hours later reads 2:05:11, not 125:11
+            if (s >= 3600) return `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`
+            return `${Math.floor(s / 60)}:${pad(s % 60)}`
+        },
+        // something to look up beyond the "SO-" prefix
+        hasCode() {
+            return this.screen === 'pick' ? !!this.scanText.trim() : !!orderCode(this.scanText)
+        }
+    },
+    watch: {
+        // the order box keeps exactly one "SO-" in front
+        scanText(v) {
+            if (this.screen === 'pick') return
+            const fixed = withOrderPrefix(v)
+            if (fixed !== v) this.scanText = fixed
+        },
+        // items are scanned into an empty box; orders after the prefix
+        screen(s) {
+            this.scanText = s === 'pick' ? '' : ORDER_PREFIX
+            this.refocus()
+        }
+    },
+    created() {
+        document.title = 'Picking'
+        // a downward swipe on the PDA must not reload the page mid-pick
+        this.overscrollWas = document.body.style.overscrollBehaviorY
+        document.body.style.overscrollBehaviorY = 'none'
+        document.documentElement.style.overscrollBehaviorY = 'none'
+        this.loadSaved()
+        if (this.allowed) this.loadMine()
+        this.ticker = setInterval(() => { this.now = Date.now() }, 1000)
+    },
+    mounted() {
+        this.refocus()
+    },
+    beforeDestroy() {
+        clearInterval(this.ticker)
+        clearTimeout(this.flashTimer)
+        if (this.syncTimer) this.syncProgress()
+        document.body.style.overscrollBehaviorY = this.overscrollWas || ''
+        document.documentElement.style.overscrollBehaviorY = ''
+    },
+    methods: {
+        // ── helpers ──
+        say(text, type) {
+            this.flash = { text, type }
+            clearTimeout(this.flashTimer)
+            this.flashTimer = setTimeout(() => { this.flash = { text: '', type: '' } }, type === 'err' ? 6000 : 2500)
+        },
+        refocus(force) {
+            if (this.shortFor || this.confirmOpen) return
+            // keyboard mode: focusing pops the on-screen keyboard over the
+            // lines, so only when asked (the keyboard button)
+            if (this.keyboard && force !== true) return
+            this.$nextTick(() => {
+                const el = this.$refs.scan
+                if (!el || this.busy) return
+                el.focus()
+                // the caret after "SO-", so a scan / typing goes on the end
+                const n = el.value.length
+                try { el.setSelectionRange(n, n) } catch (e) { /* not a text box */ }
+            })
+        },
+        toggleKeyboard() {
+            this.setKeyboard(!this.keyboard)
+        },
+        // the inputmode only takes effect on a fresh focus: blur, then focus
+        setKeyboard(on) {
+            this.keyboard = on
+            const el = this.$refs.scan
+            if (el) el.blur()
+            this.refocus(true)
+        },
+        // the line just scanned / tapped into view, below the pinned order bar.
+        // A line that is now complete sinks to the bottom, so then the next
+        // line still to pick is shown instead.
+        showLine(key) {
+            const line = this.lines.find(l => l.key === key)
+            if (line && line.picked >= line.qty) {
+                const next = this.sortedLines.find(l => l.picked < l.qty)
+                if (!next) return
+                key = next.key
+            }
+            this.$nextTick(() => {
+                const ref = this.$refs['line-' + key]
+                const el = Array.isArray(ref) ? ref[0] : ref
+                if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+            })
+        },
+        time(d) { return d ? new Date(d).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: false }) : '' },
+        dateTime(d) { return d ? new Date(d).toLocaleString('en-AU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '' },
+        lineState(l) {
+            if (l.picked >= l.qty) return 'done'
+            if (l.reason) return 'short'
+            return l.picked ? 'part' : ''
+        },
+        async loadMine() {
+            try {
+                const r = await getMyPicks()
+                this.mine = r.picks || []
+                this.unfinished = r.unfinished || []
+            } catch (e) { /* the request layer said why */ }
+        },
+        switchLang() {
+            setLanguage(this.$i18n.locale === 'zh' ? 'en' : 'zh')
+            this.refocus()
+        },
+        logout() {
+            this.$confirm(this.$tp('Log out?'), this.$tp('Log out'), { type: 'warning', customClass: 'pk-msgbox' }).then(() => {
+                this.$store.dispatch('LogOut').then(() => { location.href = '/login?redirect=%2Fpick' })
+            }).catch(() => {})
+        },
+
+        // ── scanning ──
+        onScan() {
+            if (this.busy) return
+            // a code typed with the on-screen keyboard: once entered the box
+            // goes back to the scanner and the keyboard closes (PDA first)
+            if (this.keyboard) this.setKeyboard(false)
+            if (this.screen === 'pick') {
+                const code = this.scanText.trim()
+                this.scanText = ''
+                if (code) this.scanItem(code)
+            } else {
+                const code = orderCode(this.scanText)
+                this.scanText = ORDER_PREFIX
+                if (code) this.find(code)
+            }
+            this.refocus()
+        },
+        async find(code) {
+            this.busy = true
+            try {
+                const r = await findPickOrder(code)
+                const c = r.candidates || []
+                if (!c.length) {
+                    beep(false)
+                    // the page's own (translated) words, not the server's English
+                    this.say(r.zohoError ? this.$tp('Zoho could not be checked: {e}', { e: r.zohoError }) : this.$tp('No order found for {code}', { code }), 'err')
+                    return
+                }
+                if (r.zohoError) this.say(this.$tp('Zoho could not be checked: {e}', { e: r.zohoError }), 'err')
+                if (c.length === 1) { await this.choose(c[0]); return }
+                beep(true)
+                this.candidates = c
+                this.screen = 'choose'
+            } catch (e) {
+                beep(false)
+            } finally {
+                this.busy = false
+                this.refocus()
+            }
+        },
+        // an order picked: its own unfinished pick carries on; one locked by
+        // someone else or already picked shows its status first (2026-12-16)
+        async choose(c) {
+            const mine = c.picking && c.picking.by === this.myName
+            const lockedByOther = c.picking && c.picking.locked && !mine
+            const here = this.saved && this.saved.order && this.saved.order.source === c.source && String(this.saved.order.id) === String(c.id)
+            if (!mine && !here && (lockedByOther || c.lastPick)) { await this.showStatus(c); return }
+            await this.open(c)
+        },
+        async loadStatus(c) {
+            const r = await getPickStatus(c.source, c.id)
+            return { order: { source: c.source, id: c.id, number: c.number, customer: c.customer }, open: r.open, lastPick: r.lastPick, picks: r.picks || 0 }
+        },
+        async showStatus(c) {
+            this.busy = true
+            try {
+                this.status = await this.loadStatus(c)
+                this.screen = 'status'
+                beep(!this.lockedByOther)
+            } catch (e) {
+                beep(false)
+            } finally {
+                this.busy = false
+                this.refocus()
+            }
+        },
+        pickAgain() {
+            const st = this.status
+            if (!st) return
+            const go = () => this.open({ source: st.order.source, id: st.order.id, number: st.order.number, customer: st.order.customer })
+            if (!st.lastPick) { go(); return }
+            this.$confirm(this.$tp('{no} was already picked by {by} — pick it again?', { no: st.order.number, by: st.lastPick.picker }), this.$tp('Pick again'), { type: 'warning', customClass: 'pk-msgbox' })
+                .then(go).catch(() => {})
+        },
+        // opts.carryOn: tapped on an unfinished pick — carry on without asking
+        async open(c, opts = {}) {
+            // the unfinished pick on this device: the same order carries on;
+            // another one is only dropped when the picker says so
+            if (this.saved && this.saved.order) {
+                if (this.saved.order.source === c.source && String(this.saved.order.id) === String(c.id)) { this.resume(); return }
+                const ok = await this.$confirm(this.$tp('Discard the unfinished pick of {no}?', { no: this.saved.order.number }), this.$tp('Discard'), { type: 'warning', customClass: 'pk-msgbox' })
+                    .then(() => true, () => false)
+                if (!ok) { this.reset(); return }
+                this.dropSaved()
+            }
+            this.busy = true
+            try {
+                // the pick record starts here, on the server's clock (2026-12-16)
+                let clientId = newId()
+                let r = await startPick({ clientId, source: c.source, id: c.id })
+                // someone else has it open: locked — show who, nothing is created
+                if (r.locked) { await this.lockedAnswer(c, r); return }
+                // the picker's own unfinished pick of this order on the server
+                // (another PDA, or this one's copy was lost): carry on or start over
+                let carried = null
+                if (r.resumable) {
+                    const carry = opts.carryOn ? true : await this.askCarryOn(r)
+                    if (carry === null) { this.reset(); return }
+                    if (carry) {
+                        carried = r.resumable
+                        clientId = carried.clientId
+                    } else {
+                        clientId = newId()
+                        r = await startPick({ clientId, source: c.source, id: c.id, fresh: true })
+                        if (r.locked) { await this.lockedAnswer(c, r); return }
+                    }
+                }
+                this.order = r.order
+                this.previous = r.previousPicks || []
+                this.inProgress = r.inProgress || []
+                if (r.shortReasons && r.shortReasons.length) this.reasons = r.shortReasons
+                // counts saved on the server, by line (lines since removed from the order drop out)
+                const done = new Map(((carried && carried.lines) || []).map(l => [l.key, l]))
+                this.lines = (r.lines || []).map((l, i) => {
+                    const p = done.get(l.key)
+                    const picked = p ? Math.min(Math.max(Number(p.picked) || 0, 0), l.qty) : 0
+                    return {
+                        ...l, seq: i, picked,
+                        reason: p && picked < l.qty ? p.reason || '' : '',
+                        scans: (p && p.scans) || [],
+                        taps: (p && p.tapped) || 0
+                    }
+                })
+                this.startedAt = carried ? carried.startedAt : (r.record && r.record.startedAt) || new Date().toISOString()
+                this.clientId = clientId
+                this.lastHit = ''
+                this.screen = 'pick'
+                beep(true)
+                this.say(carried
+                    ? this.$tp('Carried on — {p} of {t} picked', { p: this.pickedUnits, t: this.orderedUnits })
+                    : this.$tp('{n} lines — start scanning', { n: this.lines.length }), 'ok')
+                this.save()
+            } catch (e) {
+                beep(false)
+            } finally {
+                this.busy = false
+                this.refocus()
+            }
+        },
+        async lockedAnswer(c, r) {
+            beep(false)
+            try {
+                this.status = await this.loadStatus({ ...c, number: r.order.number, customer: r.order.customer })
+            } catch (e) {
+                this.status = { order: r.order, open: { ...r.locked, locked: true, mine: false }, lastPick: null, picks: 0 }
+            }
+            this.screen = 'status'
+        },
+        // true = carry on, false = start over, null = closed (do neither)
+        askCarryOn(r) {
+            const u = r.resumable
+            const t = u.totals || {}
+            return this.$confirm(
+                this.$tp('You have an unfinished pick of {no} from {t} with {p} of {n} picked', { no: r.order.number, t: this.dateTime(u.startedAt), p: t.picked || 0, n: t.ordered || 0 }),
+                this.$tp('Unfinished pick'),
+                { confirmButtonText: this.$tp('Carry on'), cancelButtonText: this.$tp('Start over'), distinguishCancelAndClose: true, type: 'warning', customClass: 'pk-msgbox' }
+            ).then(() => true, action => (action === 'cancel' ? false : null))
+        },
+        scanItem(code) {
+            const k = codeKey(code)
+            let hits = this.lines.filter(l => l.codes.includes(k))
+            // a label with the plain SKU on a variant line ("16269" → "16269-INCELL")
+            if (!hits.length) hits = this.lines.filter(l => l.codes.some(c => c.split('-')[0] === k))
+            if (!hits.length) {
+                beep(false)
+                const looksLikeOrder = /^(SO-?\d+|P\d+|INV-?\d+)$/.test(k)
+                this.say(looksLikeOrder ? this.$tp('That is an order number — submit or exit this pick first') : this.$tp('Not on this order: {code}', { code }), 'err')
+                return
+            }
+            if (new Set(hits.map(l => l.sku)).size > 1) {
+                beep(false)
+                this.say(this.$tp('{code} matches {n} items — tap + on the right line', { code, n: hits.length }), 'err')
+                return
+            }
+            const line = hits.find(l => l.picked < l.qty) || hits[0]
+            if (line.picked >= line.qty) {
+                beep(false)
+                this.say(this.$tp('All {n} of {sku} are already picked', { n: line.qty, sku: line.sku }), 'err')
+                return
+            }
+            line.picked += 1
+            line.scans.push({ at: new Date().toISOString(), code })
+            if (line.picked >= line.qty) line.reason = ''
+            this.lastHit = line.key
+            this.showLine(line.key)
+            beep(true)
+            this.say(`${line.sku} · ${line.picked}/${line.qty}${line.location ? ' · ' + line.location : ''}`, 'ok')
+            this.save()
+        },
+        step(l, d) {
+            const v = l.picked + d
+            if (v < 0 || v > l.qty) return
+            l.picked = v
+            if (d > 0) l.taps += 1
+            if (l.picked >= l.qty) l.reason = ''
+            this.lastHit = l.key
+            this.showLine(l.key)
+            this.save()
+            this.refocus()
+        },
+        pickAll(l) {
+            l.taps += l.qty - l.picked
+            l.picked = l.qty
+            l.reason = ''
+            this.lastHit = l.key
+            this.showLine(l.key)
+            this.save()
+            this.refocus()
+        },
+        askShort(l) { this.shortFor = l },
+        setShort(r) {
+            this.shortFor.reason = r
+            this.shortFor = null
+            this.save()
+            this.refocus()
+        },
+
+        // ── submit ──
+        startSubmit() {
+            if (this.openLines.length) { this.confirmOpen = true; return }
+            this.submit()
+        },
+        async submit() {
+            if (this.busy) return
+            clearTimeout(this.syncTimer)
+            this.syncTimer = null
+            this.busy = true
+            try {
+                const r = await submitPick({
+                    clientId: this.clientId,
+                    source: this.order.source,
+                    id: this.order.id,
+                    startedAt: this.startedAt,
+                    lines: this.linePayload()
+                })
+                this.done = r.record
+                this.confirmOpen = false
+                this.clearSaved()
+                this.screen = 'done'
+                beep(true)
+                this.loadMine()
+            } catch (e) {
+                beep(false)
+                const data = e && e.response && e.response.data
+                if (data && data.taken) {
+                    // released / taken over on the server: this copy is dead
+                    this.confirmOpen = false
+                    this.clearSaved()
+                    this.reset()
+                    this.say(this.$tp('This pick was released or taken over — it can not be submitted'), 'err')
+                }
+            } finally {
+                this.busy = false
+            }
+        },
+        exitPick() {
+            this.$confirm(this.$tp('Leave this pick? It is saved — you can carry on later, on any PDA'), this.$tp('Exit'), { type: 'warning', customClass: 'pk-msgbox' })
+                .then(() => { this.syncProgress(); this.loadSaved(); this.reset() }).catch(() => {})
+        },
+        reset() {
+            this.screen = 'find'
+            this.order = null
+            this.lines = []
+            this.candidates = []
+            this.status = null
+            this.startedAt = null
+            this.done = null
+            this.refocus()
+            // the unfinished list may have changed (a pick exited, discarded or started over)
+            if (this.allowed) this.loadMine()
+        },
+
+        // ── an unfinished pick survives a reload (this device only) ──
+        save() {
+            try {
+                localStorage.setItem(this.storeKey, JSON.stringify({
+                    order: this.order, lines: this.lines, previous: this.previous, startedAt: this.startedAt, clientId: this.clientId, savedAt: Date.now()
+                }))
+            } catch (e) { /* storage off */ }
+            // the pick record follows a couple of seconds behind the scans
+            clearTimeout(this.syncTimer)
+            this.syncTimer = setTimeout(() => this.syncProgress(), 2500)
+        },
+        linePayload() {
+            return this.lines.map(l => ({ key: l.key, picked: l.picked, reason: l.picked < l.qty ? l.reason : '', scans: l.scans, taps: l.taps }))
+        },
+        // quiet: a failed progress save changes nothing for the picker
+        syncProgress() {
+            clearTimeout(this.syncTimer)
+            this.syncTimer = null
+            if (!this.order || !this.clientId || this.screen !== 'pick') return
+            sendPickProgress({ clientId: this.clientId, lines: this.linePayload() })
+                .then(r => {
+                    if (r && r.ignored === 'discarded' && this.screen === 'pick') {
+                        beep(false)
+                        this.say(this.$tp('This pick was released or taken over — it can not be submitted'), 'err')
+                    }
+                })
+                .catch(() => {})
+        },
+        loadSaved() {
+            try {
+                const s = JSON.parse(localStorage.getItem(this.storeKey) || 'null')
+                // a day-old pick isn't worth carrying on
+                this.saved = s && s.order && Date.now() - (s.savedAt || 0) < 24 * 3600 * 1000 ? s : null
+            } catch (e) { this.saved = null }
+        },
+        clearSaved() {
+            try { localStorage.removeItem(this.storeKey) } catch (e) { /* storage off */ }
+            this.saved = null
+        },
+        // the picker dropped the unfinished pick: its record says so too
+        dropSaved() {
+            const id = this.saved && this.saved.clientId
+            if (id) {
+                discardPick(id).catch(() => {})
+                this.unfinished = this.unfinished.filter(u => u.clientId !== id)
+            }
+            this.clearSaved()
+        },
+        resume() {
+            const s = this.saved
+            if (!s) return
+            this.order = s.order
+            this.lines = s.lines
+            this.previous = s.previous || []
+            this.inProgress = []
+            this.startedAt = s.startedAt
+            this.clientId = s.clientId || newId()
+            this.screen = 'pick'
+            this.refocus()
+        },
+        discardSaved() {
+            this.$confirm(this.$tp('Discard the unfinished pick of {no}?', { no: this.saved.order.number }), this.$tp('Discard'), { type: 'warning', customClass: 'pk-msgbox' })
+                .then(() => this.dropSaved()).catch(() => {})
+        }
+    }
+}
+</script>
+
+<style lang="scss" scoped>
+$blue: #1f5fbf;
+.pk {
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column;
+    background: #f3f5f9; color: #1f2937; font-size: 15px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+    /* PDA (2026-12-16): no double-tap zoom / tap delay, no grey tap flash,
+       no text selected by a long press on a button */
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.pk button { -webkit-user-select: none; user-select: none; touch-action: manipulation; }
+.pk-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; background: $blue; color: #fff; flex: none; }
+.pk-title { font-weight: 700; font-size: 16px; white-space: nowrap; }
+.pk-timer { margin-left: 8px; font-weight: 500; font-size: 13px; opacity: .85; }
+.pk-user { font-size: 13px; display: flex; gap: 8px; align-items: center; min-width: 0; }
+.pk-username { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-out {
+    flex: none; height: 34px; padding: 0 10px; border-radius: 6px; border: 0; background: rgba(255, 255, 255, .16);
+    color: #fff; font-size: 14px; cursor: pointer;
+}
+.pk-lang {
+    flex: none; min-width: 44px; height: 34px; padding: 0 8px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, .7);
+    background: transparent; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.pk-link { background: none; border: 0; color: $blue; text-decoration: underline; font-size: 14px; padding: 8px 4px; cursor: pointer; }
+.pk-scan { display: flex; gap: 6px; padding: 8px 10px; background: #fff; border-bottom: 1px solid #e5e7eb; flex: none; }
+.pk-scan input {
+    flex: 1; min-width: 0; height: 48px; border: 2px solid $blue; border-radius: 8px; padding: 0 10px;
+    font-size: 18px; font-weight: 600; outline: none; text-transform: uppercase;
+}
+.pk-scan input::placeholder { text-transform: none; font-weight: 400; font-size: 16px; color: #9ca3af; }
+.pk-kb, .pk-go { flex: none; height: 48px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; font-size: 16px; }
+.pk-kb { width: 48px; font-size: 18px; }
+.pk-kb.on { background: #e8f0fc; border-color: $blue; color: $blue; }
+.pk-go { padding: 0 14px; background: $blue; color: #fff; border-color: $blue; font-weight: 600; }
+.pk-go:disabled { opacity: .5; }
+.pk-flash { padding: 8px 12px; font-weight: 600; font-size: 16px; flex: none; }
+.pk-flash.ok { background: #dcfce7; color: #166534; }
+.pk-flash.err { background: #fee2e2; color: #b91c1c; }
+.pk-body { flex: 1; overflow-y: auto; padding: 10px; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.pk-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-center { text-align: center; padding-top: 12vh; }
+.pk-big-ok { font-size: 64px; color: #16a34a; }
+.pk-section { font-size: 12px; text-transform: uppercase; color: #6b7280; margin: 6px 2px 8px; letter-spacing: .03em; }
+.pk-muted { color: #6b7280; font-size: 13px; }
+.pk-ok { color: #15803d; font-weight: 600; }
+.pk-warn { color: #b45309; font-weight: 600; font-size: 13px; }
+.pk-row { display: flex; justify-content: space-between; gap: 8px; background: #fff; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+.pk-right { text-align: right; font-size: 13px; }
+.pk-src { font-size: 11px; border-radius: 4px; padding: 1px 6px; margin-left: 4px; background: #eef2f7; color: #374151; font-weight: 600; }
+.pk-src.zoho { background: #e0f2fe; color: #075985; }
+.pk-src.inflow { background: #f3e8ff; color: #6b21a8; }
+.pk-resume { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; border-radius: 10px; padding: 12px; margin-bottom: 12px; font-weight: 600; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.pk-cand { display: block; width: 100%; text-align: left; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 12px; margin-bottom: 8px; font-size: 15px; }
+/* pinned to the top of the list while it scrolls (.pk-body's 10px padding) */
+.pk-order {
+    position: sticky; top: -10px; z-index: 2; margin: -10px -10px 10px; padding: 8px 12px 6px;
+    background: #fff; border-bottom: 1px solid #e5e7eb; box-shadow: 0 2px 6px rgba(0, 0, 0, .06);
+}
+.pk-order-top { display: flex; align-items: center; gap: 4px; font-size: 17px; }
+.pk-progress { height: 8px; background: #e5e7eb; border-radius: 4px; margin: 6px 0 4px; overflow: hidden; }
+.pk-progress span { display: block; height: 100%; background: #16a34a; transition: width .2s; }
+.pk-count { margin-left: auto; font-size: 17px; font-weight: 700; white-space: nowrap; }
+.pk-count .pk-warn { font-size: 14px; }
+.pk-prev { margin: 0 2px 8px; }
+/* scrolled to below the pinned order bar */
+.pk-line { background: #fff; border: 2px solid transparent; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; scroll-margin-top: 90px; scroll-margin-bottom: 10px; }
+.pk-line.part { border-color: #fbbf24; }
+.pk-line.done { background: #f0fdf4; border-color: #86efac; opacity: .8; }
+.pk-line.short { border-color: #fdba74; background: #fff7ed; }
+.pk-line.hit { box-shadow: 0 0 0 3px rgba(31, 95, 191, .35); }
+.pk-line-top { display: flex; justify-content: space-between; align-items: center; }
+.pk-bin { font-size: 20px; font-weight: 800; letter-spacing: .02em; color: $blue; }
+.pk-qty { font-size: 22px; white-space: nowrap; }
+/* 2 lines at most, so more lines fit on a PDA screen (bin + SKU say the rest) */
+.pk-name { margin-top: 4px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pk-sku { font-family: Menlo, Consolas, monospace; font-size: 13px; color: #4b5563; margin-top: 2px; }
+.pk-reason { color: #b45309; font-size: 13px; font-weight: 600; margin-top: 4px; }
+.pk-actions { display: flex; gap: 8px; margin-top: 8px; }
+/* finger-sized (gloves): 48px */
+.pk-step { width: 56px; height: 48px; font-size: 24px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; }
+.pk-small { height: 48px; padding: 0 14px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; font-size: 15px; }
+.pk-short-btn { margin-left: auto; color: #b45309; border-color: #fdba74; }
+.pk-step:disabled, .pk-small:disabled { opacity: .35; }
+.pk-foot { display: flex; gap: 8px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: #fff; border-top: 1px solid #e5e7eb; flex: none; }
+.pk-foot .pk-btn { flex: 1; margin: 0; }
+.pk-foot .pk-primary { flex: 2; }
+.pk-btn { display: block; width: 100%; height: 52px; border-radius: 10px; border: 1px solid #d1d5db; background: #fff; font-size: 16px; font-weight: 600; margin-top: 10px; }
+.pk-primary { background: $blue; border-color: $blue; color: #fff; }
+.pk-btn:disabled { opacity: .5; }
+.pk-modal { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(0, 0, 0, .45); display: flex; align-items: flex-end; z-index: 10; }
+.pk-sheet { background: #fff; width: 100%; max-height: 85vh; overflow-y: auto; border-radius: 14px 14px 0 0; padding: 14px; }
+.pk-sheet h4 { margin: 0 0 4px; font-size: 17px; }
+.pk-reason-btn { display: block; width: 100%; height: 50px; margin-top: 8px; border-radius: 10px; border: 1px solid #d1d5db; background: #fff; font-size: 16px; }
+.pk-reason-btn.on { border-color: #b45309; background: #fff7ed; color: #9a3412; font-weight: 700; }
+.pk-open { padding: 8px 0; border-bottom: 1px solid #f0f2f5; }
+.pk-select { width: 100%; height: 46px; margin-top: 6px; font-size: 16px; border-radius: 8px; border: 1px solid #d1d5db; padding: 0 8px; background: #fff; }
+.pk-sheet-foot { display: flex; gap: 8px; }
+.pk-sheet-foot .pk-btn { flex: 1; }
+.pk-unfinished { border-color: #fed7aa; background: #fff7ed; }
+/* status screen */
+.pk-st-order { background: #fff; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; font-size: 17px; }
+.pk-lock { background: #fef2f2; border: 2px solid #fca5a5; color: #7f1d1d; border-radius: 10px; padding: 12px; margin-bottom: 10px; line-height: 1.5; }
+.pk-lock-title { font-size: 17px; font-weight: 700; color: #b91c1c; margin-bottom: 4px; }
+.pk-st-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin: 4px 2px 6px; }
+.pk-tag { flex: none; font-size: 13px; font-weight: 700; border-radius: 6px; padding: 3px 8px; }
+.pk-tag.ok { background: #dcfce7; color: #166534; }
+.pk-tag.warn { background: #ffedd5; color: #9a3412; }
+.pk-count-line { font-weight: 600; margin: 0 2px 8px; }
+.pk-st-line { background: #fff; border-radius: 10px; padding: 8px 12px; margin-bottom: 6px; border: 2px solid transparent; }
+.pk-st-line.short { border-color: #fdba74; background: #fff7ed; }
+.pk-bin-sm { font-size: 16px; }
+.pk-qty-sm { font-size: 17px; white-space: nowrap; }
+.pk-st-foot { display: flex; gap: 8px; margin-top: 4px; }
+.pk-st-foot .pk-btn { flex: 1; }
+.pk-cand-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.pk-carry { margin-top: 4px; color: #9a3412; font-weight: 600; font-size: 13px; }
+.pk-sheet { padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+/* small PDA screens (≤ 360px wide) */
+@media (max-width: 360px) {
+    .pk-title { font-size: 15px; }
+    .pk-user { gap: 6px; }
+    .pk-username { max-width: 70px; }
+    .pk-go { padding: 0 10px; }
+    .pk-step { width: 50px; }
+    .pk-small { padding: 0 10px; }
+}
+</style>
+
+<style lang="scss">
+/* the pick page's confirm boxes (appended to <body>): fit a PDA screen */
+.el-message-box.pk-msgbox { width: calc(100vw - 32px); max-width: 420px; }
+.el-message-box.pk-msgbox .el-message-box__message { font-size: 15px; }
+.el-message-box.pk-msgbox .el-button { padding: 12px 18px; font-size: 15px; }
+</style>

@@ -64,6 +64,7 @@ import CallCenterHome from './dashboard/CallCenterHome'
 import SupplierWarehouseHome from './dashboard/SupplierWarehouseHome'
 import DevicesCustomerHome from './dashboard/DevicesCustomerHome'
 import RepairPortalHome from './dashboard/RepairPortalHome'
+import PickingHome from './dashboard/PickingHome'
 
 // Role-aware home shell. Picks the dashboard variant that matches the user's
 // primary role; falls back to an admin-ish view for unknown roles so an
@@ -87,6 +88,8 @@ const ROLE_TO_COMPONENT = {
     'parts-supplier': 'PartsSupplierHome',
     'imobile-accountant': 'AccountantHome',
     'imobile-warehouse': 'WarehouseHome',
+    // warehouse pickers (2026-11-16): straight to the PDA picking page
+    'imobile-warehouse-staff': 'PickingHome',
     'imobile-front-desk': 'FrontDeskHome',
     'exyon-operation': 'ExyonOperationHome',
     'exyon-admin': 'ExyonAdminHome',
@@ -109,7 +112,7 @@ export default {
         ShopOwnerHome, RepairShopHome, InflowCustomerHome, DevicesCustomerHome,
         PhoneSupplierHome, ConsignmentShopHome, ImobilePurchaseHome, PartsSupplierHome, AccountantHome,
         WarehouseHome, FrontDeskHome, ExyonOperationHome, ExyonAdminHome, ExyonWarehouseHome, CallCenterHome, SupplierWarehouseHome,
-        RepairPortalHome
+        RepairPortalHome, PickingHome
     },
     data() {
         // Hydrate from localStorage so a reload keeps the chosen view.

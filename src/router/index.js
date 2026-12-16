@@ -59,6 +59,13 @@ export const constantRoutes = [
     hidden: true,
   },
   {
+    // Warehouse picking on a PDA (2026-11-16): full screen, no sidebar. Needs
+    // a login (not whitelisted); the page and the API check pick:order:pick.
+    path: "/pick",
+    component: () => import("@/views/picking/index"),
+    hidden: true,
+  },
+  {
     path: "/401",
     component: () => import("@/views/error/401"),
     hidden: true,
@@ -528,6 +535,27 @@ export const moduleRoutes = [
             }
           }
         ]
+      }
+    ]
+  },
+  {
+    // Picking (2026-11-16): the picks submitted from the PDA page (/pick).
+    path: "/picking",
+    component: Layout,
+    redirect: "noRedirect",
+    hidden: false,
+    alwaysShow: true,
+    meta: { title: "Picking", icon: "el-icon-s-order" },
+    children: [
+      {
+        path: "records",
+        component: (resolve) => require(["@/views/picking/records"], resolve),
+        name: "PickRecords",
+        meta: {
+          title: "Pick Records",
+          icon: "el-icon-document-checked",
+          permissions: ["pick:record:view"]
+        }
       }
     ]
   },

@@ -175,4 +175,29 @@ export default {
 .login-code-img {
   height: 38px;
 }
+/* Phones / PDAs (2026-12-16, warehouse pickers log in on them): a card with
+   a margin, finger-sized fields and a 16px font (smaller fonts make iPhones
+   zoom in on the field). */
+@media (max-width: 767px) {
+  .login-form {
+    width: calc(100% - 32px);
+    max-width: 400px;
+    padding: 22px 18px 6px;
+    ::v-deep .el-input__inner {
+      height: 46px;
+      line-height: 46px;
+      font-size: 16px;
+    }
+    .input-icon {
+      height: 46px;
+    }
+    ::v-deep .el-button {
+      height: 46px;
+      font-size: 16px;
+    }
+    ::v-deep .el-checkbox__label {
+      font-size: 15px;
+    }
+  }
+}
 </style>
