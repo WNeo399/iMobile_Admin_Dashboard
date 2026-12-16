@@ -23,23 +23,24 @@
 
         <template v-else>
             <!-- scan box: every screen but "done" -->
-            <!-- finding an order the box shows "SO-" in front (2026-12-16). It is a
-                 label, not text in the box: a PDA scanner types the barcode key by
-                 key, and rewriting the box while it types mangled the number
-                 ("SO-SO" collapsed to "SO-", the scan became "SO--96615"). Nothing
-                 touches the box until Enter. -->
+            <!-- finding an order (user 2026-12-16): the box starts empty. A number
+                 with no prefix is a sales order; a code with a prefix (mostly
+                 scanned) goes by it: SO- sales order, INV- invoice, P package.
+                 Nothing touches the box while the scanner types (key by key):
+                 the code is read on Enter. -->
             <form v-if="screen !== 'done'" class="pk-scan" @submit.prevent="onScan">
                 <label class="pk-field">
-                    <span v-if="showPrefix" class="pk-prefix">SO-</span>
                     <input ref="scan" v-model="scanText" :inputmode="keyboard ? 'text' : 'none'" autocomplete="off" autocapitalize="characters"
-                        spellcheck="false" :placeholder="screen === 'pick' ? $tp('Scan an item') : $tp('Order No')"
+                        spellcheck="false" :placeholder="screen === 'pick' ? $tp('Scan an item') : $tp('SO, INV or P number')"
                         :title="screen === 'pick' ? $tp('Scan an item') : $tp('Scan or type the order number')">
                 </label>
                 <!-- on-screen keyboard on / hidden, remembered on this PDA (2026-12-16) -->
                 <button type="button" :class="['pk-kb', { on: keyboard }]" :title="keyboard ? $tp('Hide the on-screen keyboard') : $tp('Show the on-screen keyboard')" @click.stop="toggleKeyboard">
                     <i class="el-icon-edit" />
                 </button>
-                <button type="submit" class="pk-go" :disabled="busy || !hasCode">{{ screen === 'pick' ? $tp('Add') : $tp('Find') }}</button>
+                <!-- never disabled: a disabled submit button makes the browser ignore
+                     Enter in the box, i.e. the scanner's Enter (onScan checks instead) -->
+                <button type="submit" :class="['pk-go', { dim: busy || !hasCode }]">{{ screen === 'pick' ? $tp('Add') : $tp('Find') }}</button>
             </form>
             <div v-if="flash.text" :class="['pk-flash', flash.type]">{{ flash.text }}</div>
 
@@ -225,18 +226,23 @@ import { setLanguage } from '@/lang'
 const DEFAULT_REASONS = ['Out of stock', 'Cannot find it', 'Cancelled', 'Not a stock item', 'Other']
 const codeKey = v => String(v == null ? '' : v).replace(/\s+/g, '').toUpperCase()
 
-// The order box shows "SO-" in front (a label); the picker types the number
-// or scans the SO paper, whose barcode carries "SO-" itself. Only on Enter:
-// any leading "SO" / "SO-" (scanned, typed again, any case, stray dashes)
-// goes, and "SO-" is put back in front.
-const ORDER_PREFIX = 'SO-'
-const orderRest = v => String(v == null ? '' : v).replace(/\s+/g, '').replace(/^(?:SO-*)+/i, '').replace(/^-+/, '')
+// What a typed / scanned code is looked up as (user 2026-12-16):
+//   96615 (no prefix)       → SO-96615, a sales order
+//   SO-96615 / SO96615      → SO-96615 (a doubled "SO-SO-" too)
+//   INV-159781 / INV159781  → INV-159781, an invoice → its sales order
+//   P28979 / P-28979        → P28979, a package → its sales order
+//   anything else           → as it is (e.g. an InFlow order number)
 // What is looked up: "SO-<number>"; a packing slip (P27505) or an invoice
 // (INV-158011) scanned into the box goes as itself.
 const orderCode = v => {
-    const rest = orderRest(v).trim()
-    if (!rest) return ''
-    return /^(P-?\d+|INV-?\d+)$/i.test(rest) ? rest : ORDER_PREFIX + rest
+    const c = String(v == null ? '' : v).replace(/\s+/g, '').toUpperCase()
+    let m
+    if (!c) return ''
+    if (/^\d+$/.test(c)) return 'SO-' + c
+    if ((m = c.match(/^(?:SO-*)+(\d.*)$/))) return 'SO-' + m[1]
+    if ((m = c.match(/^INV-*(\d+)$/))) return 'INV-' + m[1]
+    if ((m = c.match(/^P-*(\d+)$/))) return 'P' + m[1]
+    return c
 }
 const KEYBOARD_KEY = 'pick-keyboard'
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
@@ -274,6 +280,8 @@ export default {
             // scanners type through Android's keyboard system, not as key
             // presses, and that needs a normal text box.
             keyboard: localStorage.getItem(KEYBOARD_KEY) !== 'hidden',
+            // Enter while a lookup was running: done when it ends
+            pendingScan: false,
             busy: false,
             flash: { text: '', type: '' },
             flashTimer: null,
@@ -338,17 +346,18 @@ export default {
             if (s >= 3600) return `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`
             return `${Math.floor(s / 60)}:${pad(s % 60)}`
         },
-        // the "SO-" label: finding an order and the box empty or digits only
-        // (a scanned "SO-…" / "P…" / "INV-…" shows as itself)
-        showPrefix() {
-            return this.screen !== 'pick' && !/^\s*[A-Za-z]/.test(this.scanText)
-        },
-        // something to look up beyond the "SO-" prefix
+        // something to look up
         hasCode() {
             return this.screen === 'pick' ? !!this.scanText.trim() : !!orderCode(this.scanText)
         }
     },
     watch: {
+        busy(b) {
+            if (b || !this.pendingScan) return
+            this.pendingScan = false
+            const el = this.$refs.scan
+            if (el && el.value.trim()) this.onScan()
+        },
         screen() {
             this.scanText = ''
             this.refocus()
@@ -460,10 +469,11 @@ export default {
 
         // ── scanning ──
         onScan() {
-            if (this.busy) return
+            if (this.busy) { this.pendingScan = true; return }
             // the box itself: a scanner typing through the keyboard system can
             // still be mid-"composition", which v-model hasn't picked up yet
             const raw = this.$refs.scan ? this.$refs.scan.value : this.scanText
+            if (!raw.trim()) { this.refocus(); return }
             if (this.screen === 'pick') {
                 const code = raw.trim()
                 this.scanText = ''
@@ -851,7 +861,6 @@ $blue: #1f5fbf;
     flex: 1; min-width: 0; display: flex; align-items: center; height: 48px; border: 2px solid $blue; border-radius: 8px;
     padding: 0 10px; background: #fff; cursor: text;
 }
-.pk-prefix { flex: none; font-size: 18px; font-weight: 600; color: #374151; }
 .pk-scan input {
     flex: 1; min-width: 0; height: 100%; border: 0; padding: 0; background: transparent;
     font-size: 18px; font-weight: 600; outline: none; text-transform: uppercase;
@@ -861,7 +870,7 @@ $blue: #1f5fbf;
 .pk-kb { width: 48px; font-size: 18px; }
 .pk-kb.on { background: #e8f0fc; border-color: $blue; color: $blue; }
 .pk-go { padding: 0 14px; background: $blue; color: #fff; border-color: $blue; font-weight: 600; }
-.pk-go:disabled { opacity: .5; }
+.pk-go.dim { opacity: .5; }
 .pk-flash { padding: 8px 12px; font-weight: 600; font-size: 16px; flex: none; }
 .pk-flash.ok { background: #dcfce7; color: #166534; }
 .pk-flash.err { background: #fee2e2; color: #b91c1c; }

@@ -2623,6 +2623,7 @@ export default {
     'Hide the on-screen keyboard': '隐藏屏幕键盘',
     'Show the on-screen keyboard': '显示屏幕键盘',
     'On-screen keyboard on': '屏幕键盘已开启',
+    'SO, INV or P number': 'SO、INV 或 P 单号',
     'On-screen keyboard hidden — if scans stop going into the box, turn it back on': '屏幕键盘已隐藏 — 如扫描无法输入，请重新开启',
     'Leave this pick? It is saved — you can carry on later, on any PDA': '离开此拣货？进度已保存 — 之后可在任意 PDA 上继续',
     // Stock chat: hidden models, below cost (2026-11-16)
