@@ -2619,6 +2619,11 @@ export default {
     'Release': '解锁',
     'Release {no}? {by} is picking it — their pick will be discarded and anyone can pick the order': '解锁 {no}？{by} 正在拣货 — 其拣货将被放弃，任何人都可以拣此订单',
     '{no} released': '{no} 已解锁',
+    // Picking: the on-screen keyboard is a per-PDA choice (2026-12-16)
+    'Hide the on-screen keyboard': '隐藏屏幕键盘',
+    'Show the on-screen keyboard': '显示屏幕键盘',
+    'On-screen keyboard on': '屏幕键盘已开启',
+    'On-screen keyboard hidden — if scans stop going into the box, turn it back on': '屏幕键盘已隐藏 — 如扫描无法输入，请重新开启',
     'Leave this pick? It is saved — you can carry on later, on any PDA': '离开此拣货？进度已保存 — 之后可在任意 PDA 上继续',
     // Stock chat: hidden models, below cost (2026-11-16)
     'Hidden models': '隐藏的型号',

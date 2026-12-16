@@ -1,7 +1,7 @@
 <template>
     <!-- Warehouse picking on a PDA (2026-11-16): full screen, no sidebar. The
          PDA's scanner types into the scan box and presses Enter. -->
-    <div class="pk" @click="refocus">
+    <div class="pk" @click="refocus" @mousedown="keepFocus">
         <header class="pk-head">
             <div class="pk-title">
                 <i class="el-icon-s-order" /> {{ $tp('Picking') }}
@@ -33,9 +33,10 @@
                     <span v-if="showPrefix" class="pk-prefix">SO-</span>
                     <input ref="scan" v-model="scanText" :inputmode="keyboard ? 'text' : 'none'" autocomplete="off" autocapitalize="characters"
                         spellcheck="false" :placeholder="screen === 'pick' ? $tp('Scan an item') : $tp('Order No')"
-                        :title="screen === 'pick' ? $tp('Scan an item') : $tp('Scan or type the order number')" :disabled="busy">
+                        :title="screen === 'pick' ? $tp('Scan an item') : $tp('Scan or type the order number')">
                 </label>
-                <button type="button" :class="['pk-kb', { on: keyboard }]" :title="$tp('Keyboard')" @click.stop="toggleKeyboard">
+                <!-- on-screen keyboard on / hidden, remembered on this PDA (2026-12-16) -->
+                <button type="button" :class="['pk-kb', { on: keyboard }]" :title="keyboard ? $tp('Hide the on-screen keyboard') : $tp('Show the on-screen keyboard')" @click.stop="toggleKeyboard">
                     <i class="el-icon-edit" />
                 </button>
                 <button type="submit" class="pk-go" :disabled="busy || !hasCode">{{ screen === 'pick' ? $tp('Add') : $tp('Find') }}</button>
@@ -237,6 +238,7 @@ const orderCode = v => {
     if (!rest) return ''
     return /^(P-?\d+|INV-?\d+)$/i.test(rest) ? rest : ORDER_PREFIX + rest
 }
+const KEYBOARD_KEY = 'pick-keyboard'
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
 
 let audio = null
@@ -266,7 +268,12 @@ export default {
         return {
             screen: 'find', // find | choose | pick | done
             scanText: '',
-            keyboard: false,
+            // The box is a normal text box (keyboard on) unless this PDA chose to
+            // hide the on-screen keyboard. Hidden (inputmode="none") stopped the
+            // user's PDA scanner from typing anything (2026-12-16): many PDA
+            // scanners type through Android's keyboard system, not as key
+            // presses, and that needs a normal text box.
+            keyboard: localStorage.getItem(KEYBOARD_KEY) !== 'hidden',
             busy: false,
             flash: { text: '', type: '' },
             flashTimer: null,
@@ -376,29 +383,40 @@ export default {
             clearTimeout(this.flashTimer)
             this.flashTimer = setTimeout(() => { this.flash = { text: '', type: '' } }, type === 'err' ? 6000 : 2500)
         },
-        refocus(force) {
+        // the scan box keeps the focus: that is where the scanner types
+        refocus() {
             if (this.shortFor || this.confirmOpen) return
-            // keyboard mode: focusing pops the on-screen keyboard over the
-            // lines, so only when asked (the keyboard button)
-            if (this.keyboard && force !== true) return
             this.$nextTick(() => {
                 const el = this.$refs.scan
-                if (!el || this.busy) return
-                el.focus()
+                if (!el) return
+                if (document.activeElement !== el) el.focus()
                 // the caret at the end, so a scan / typing goes on the end
                 const n = el.value.length
                 try { el.setSelectionRange(n, n) } catch (e) { /* not a text box */ }
             })
         },
+        // Tapping a button must not take the focus off the scan box (the next
+        // scan would go nowhere, and re-focusing pops the keyboard up again).
+        keepFocus(e) {
+            const box = this.$refs.scan
+            if (!box || document.activeElement !== box) return
+            const t = e.target
+            if (t === box || (t.closest && t.closest('select, input, textarea, .el-message-box__wrapper'))) return
+            e.preventDefault()
+        },
         toggleKeyboard() {
             this.setKeyboard(!this.keyboard)
+            this.say(this.keyboard ? this.$tp('On-screen keyboard on')
+                : this.$tp('On-screen keyboard hidden — if scans stop going into the box, turn it back on'), 'ok')
         },
-        // the inputmode only takes effect on a fresh focus: blur, then focus
+        // remembered on this PDA; the inputmode only takes effect on a fresh
+        // focus: blur, then focus
         setKeyboard(on) {
             this.keyboard = on
+            try { localStorage.setItem(KEYBOARD_KEY, on ? 'on' : 'hidden') } catch (e) { /* private mode */ }
             const el = this.$refs.scan
             if (el) el.blur()
-            this.refocus(true)
+            this.refocus()
         },
         // the line just scanned / tapped into view, below the pinned order bar.
         // A line that is now complete sinks to the bottom, so then the next
@@ -443,18 +461,20 @@ export default {
         // ── scanning ──
         onScan() {
             if (this.busy) return
-            // a code typed with the on-screen keyboard: once entered the box
-            // goes back to the scanner and the keyboard closes (PDA first)
-            if (this.keyboard) this.setKeyboard(false)
+            // the box itself: a scanner typing through the keyboard system can
+            // still be mid-"composition", which v-model hasn't picked up yet
+            const raw = this.$refs.scan ? this.$refs.scan.value : this.scanText
             if (this.screen === 'pick') {
-                const code = this.scanText.trim()
+                const code = raw.trim()
                 this.scanText = ''
                 if (code) this.scanItem(code)
             } else {
-                const code = orderCode(this.scanText)
+                const code = orderCode(raw)
                 this.scanText = ''
                 if (code) this.find(code)
             }
+            // v-model may not have seen the text: empty the box itself too
+            if (this.$refs.scan) this.$refs.scan.value = ''
             this.refocus()
         },
         // A PDA scanner types like a keyboard into whatever has focus. If the
