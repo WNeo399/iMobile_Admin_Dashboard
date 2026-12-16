@@ -69,7 +69,7 @@
             </div>
 
             <div v-if="!isMobile" class="spp-header">
-                <div class="spp-h-title">{{ searching ? $tp('Search results for {q}', { q: '“' + searchQuery + '”' }) : listTitle }}</div>
+                <div class="spp-h-title">{{ searching ? $tp('Search results for {q}', { q: '“' + codeQuery + '”' }) : listTitle }}</div>
                 <div v-if="searching" class="spp-h-sub">{{ $tp('Searched every list') }} ·
                     <el-button type="text" class="spp-h-back" @click="endSearch(true)"><i class="el-icon-back" /> {{ $tp('Back to {list}', { list: listTitle }) }}</el-button></div>
                 <div v-if="boardMode" class="spp-h-sub">{{ $tp('Supplier quotes → iMobile confirms → supplier orders and ships → iMobile receives') }}
@@ -94,12 +94,20 @@
                         <el-option v-for="s in suppliers" :key="s" :label="s" :value="s" />
                     </el-select>
                 </div>
-                <div class="spp-f-item spp-f-grow">
-                    <label>{{ $tp('Search') }}</label>
-                    <!-- searches every list, whatever the status / supplier (runSearch) -->
-                    <el-input v-model="search" size="small" clearable prefix-icon="el-icon-search"
-                        :placeholder="$tp('Product, SKU, order no, supplier, tracking…')"
+                <!-- SKU / order no / tracking: searches every list, whatever the
+                     status / supplier (runSearch, user ask 2026-12-16) -->
+                <div class="spp-f-item spp-f-code">
+                    <label>{{ $tp('SKU / Order no / Tracking') }}</label>
+                    <el-input v-model="codeSearch" size="small" clearable prefix-icon="el-icon-search"
+                        :placeholder="$tp('Searches every list')"
                         @keyup.enter.native="runSearch" @clear="endSearch(true)" />
+                </div>
+                <!-- keywords: the list shown, with its status / supplier (as before 2026-12-11) -->
+                <div class="spp-f-item spp-f-grow">
+                    <label>{{ $tp('Keywords') }}</label>
+                    <el-input v-model="search" size="small" clearable prefix-icon="el-icon-search"
+                        :placeholder="$tp('Product, supplier, note…')"
+                        @keyup.enter.native="reload" @clear="reload" />
                 </div>
                 <el-button v-if="isMobile" size="small" icon="el-icon-s-operation" :type="activeSupplier ? 'primary' : 'default'" :plain="!!activeSupplier"
                     :title="$tp('Filters')" class="spp-f-toggle" @click="mFilters = !mFilters" />
@@ -749,9 +757,12 @@ export default {
             expandedRoot: 'root',
             activeStatus: '',
             activeSupplier: '',
-            // the box's text; searchQuery = the search the list shows (set on Enter)
+            // the keyword box: narrows the list shown (sent as `search`)
             search: '',
-            searchQuery: '',
+            // the SKU / order no / tracking box's text; codeQuery = the search
+            // the list shows (set on Enter), over every list (sent as `code`)
+            codeSearch: '',
+            codeQuery: '',
             openOnly: true,
             treeInit: false,
             // Place order — one row
@@ -863,9 +874,10 @@ export default {
         expandedKeys() {
             return [this.expandedRoot]
         },
-        // a search is on: the list is its results from every list (runSearch)
+        // a SKU / order no / tracking search is on: the list is its results
+        // from every list (runSearch)
         searching() {
-            return !!this.searchQuery
+            return !!this.codeQuery
         },
         // what the list shows: 空运 (all of it, or a tab), 海运 (all of it, or a tab), or a pinned list
         // (while searching: the list a search goes back to)
@@ -927,7 +939,7 @@ export default {
         // ?search=SP-xxxxx (from Order Dispatch, 2026-10-14): the line, whatever its status
         // (and, as any search since 2026-12-11, whatever its list)
         const q = this.$route && this.$route.query && this.$route.query.search
-        if (q) { this.search = this.searchQuery = String(q); this.openOnly = false }
+        if (q) { this.codeSearch = this.codeQuery = String(q); this.openOnly = false }
         // ?open=<id>: activated() (which follows) loads the right list for it
         if (!(this.$route && this.$route.query && this.$route.query.open)) this.load()
     },
@@ -947,8 +959,8 @@ export default {
     },
     activated() {
         const q = this.$route && this.$route.query && this.$route.query.search
-        if (q && q !== this.searchQuery) {
-            this.search = this.searchQuery = String(q)
+        if (q && q !== this.codeQuery) {
+            this.codeSearch = this.codeQuery = String(q)
             this.activeStatus = ''
             this.activeSupplier = ''
             this.openOnly = false
@@ -1047,7 +1059,7 @@ export default {
                     splitRemainder: 1,
                     supplier: this.activeSupplier || undefined,
                     open: (!this.activeStatus && this.openOnly) ? 1 : undefined,
-                    search: this.searchQuery || undefined
+                    ...this.searchParams()
                 })
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 this.rows = r.rows || []
@@ -1136,22 +1148,31 @@ export default {
         resetFilters() {
             this.activeStatus = ''
             this.activeSupplier = ''
+            this.search = ''
             this.endSearch(false)
             this.openOnly = true
             this.reload()
         },
-        // ── Search (user ask 2026-12-11) ───────────────────────────
-        // Enter searches every list — all categories, 海运 and the pinned
-        // lists — whatever the status or supplier: those filters are cleared
-        // and received / cancelled lines count too. A status or supplier picked
+        // ── Search: two boxes (user ask 2026-12-16) ────────────────
+        // `code` = the SKU / order no / tracking box (applied on Enter, over
+        // every list); `search` = the keyword box (product, supplier, note…),
+        // over the list shown — or, while a code search is on, its results.
+        searchParams() {
+            const kw = String(this.search || '').trim()
+            return { code: this.codeQuery || undefined, search: kw || undefined }
+        },
+        // The SKU / order no / tracking box (every list since 2026-12-11):
+        // Enter searches all categories, 海运 and the pinned lists, whatever
+        // the status or supplier: those filters are cleared and received /
+        // cancelled lines count too. A status, supplier or keyword picked
         // afterwards narrows the results. Picking a list (tree, pins, phone
         // strip), Reset, clearing the box or "Back to" ends the search and
-        // shows the list the user was on.
+        // shows the list the user was on. The keyword box stays as typed.
         runSearch() {
-            const q = String(this.search || '').trim()
+            const q = String(this.codeSearch || '').trim()
             if (!q) return this.endSearch(true)
-            this.search = q
-            this.searchQuery = q
+            this.codeSearch = q
+            this.codeQuery = q
             this.activeStatus = ''
             this.activeSupplier = ''
             this.openOnly = false
@@ -1161,8 +1182,8 @@ export default {
         },
         endSearch(reload) {
             const was = this.searching
-            this.search = ''
-            this.searchQuery = ''
+            this.codeSearch = ''
+            this.codeQuery = ''
             this.dropRouteSearch()
             if (!was) return
             this.openOnly = true
@@ -1364,7 +1385,7 @@ export default {
                     splitRemainder: 1,
                     supplier: this.activeSupplier || undefined,
                     open: (!this.activeStatus && this.openOnly) ? 1 : undefined,
-                    search: this.searchQuery || undefined,
+                    ...this.searchParams(),
                     sort: 'oldest',
                     pageSize: 200
                 }
@@ -1888,7 +1909,7 @@ export default {
             try { const r = await getOrder(id); order = r && r.order } catch (e) { /* not found: the list as asked */ }
             if (order) {
                 // the search finds it anywhere; its list is where "Back to" goes
-                this.search = this.searchQuery = order.orderNo
+                this.codeSearch = this.codeQuery = order.orderNo
                 this.openOnly = false
                 this.activeStatus = ''
                 this.activeSupplier = ''
@@ -2006,6 +2027,7 @@ export default {
 .spp-f-item { display: flex; flex-direction: column; gap: 3px; }
 .spp-f-item label { font-size: 12px; color: #909399; }
 .spp-f-grow { flex: 1; min-width: 160px; }
+.spp-f-code { width: 240px; }
 .spp-kpis { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
 .spp-kpi { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid #ebeef5; border-radius: 6px; cursor: pointer; transition: box-shadow .15s;
     &:hover { box-shadow: 0 2px 8px rgba(0,0,0,.06); }
@@ -2145,9 +2167,10 @@ export default {
     .spp-topbar { flex-wrap: nowrap; gap: 6px; .el-button + .el-button { margin-left: 0; } }
     .spp-filters { gap: 8px; margin-bottom: 8px; align-items: center;
         .spp-f-item label { display: none; }
+        .spp-f-code { order: -3; flex: 1 1 100%; width: auto; }
         .spp-f-grow { order: -2; flex: 1 1 0; min-width: 0; }
         .spp-f-toggle { order: -1; margin-left: 0; }
-        .spp-f-item:not(.spp-f-grow) { flex: 1 1 0; min-width: 0; } }
+        .spp-f-item:not(.spp-f-grow):not(.spp-f-code) { flex: 1 1 0; min-width: 0; } }
     .spp-kpis { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; &::-webkit-scrollbar { display: none; } }
     .spp-kpi { flex-shrink: 0; }
     .spp-pager { padding-top: 6px; text-align: center; }
