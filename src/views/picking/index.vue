@@ -23,12 +23,18 @@
 
         <template v-else>
             <!-- scan box: every screen but "done" -->
-            <!-- finding an order the box starts with "SO-" (2026-12-16): the
-                 picker types / scans the number after it -->
+            <!-- finding an order the box shows "SO-" in front (2026-12-16). It is a
+                 label, not text in the box: a PDA scanner types the barcode key by
+                 key, and rewriting the box while it types mangled the number
+                 ("SO-SO" collapsed to "SO-", the scan became "SO--96615"). Nothing
+                 touches the box until Enter. -->
             <form v-if="screen !== 'done'" class="pk-scan" @submit.prevent="onScan">
-                <input ref="scan" v-model="scanText" :inputmode="keyboard ? 'text' : 'none'" autocomplete="off" autocapitalize="characters"
-                    spellcheck="false" :placeholder="screen === 'pick' ? $tp('Scan an item') : $tp('Scan or type the order number')"
-                    :disabled="busy">
+                <label class="pk-field">
+                    <span v-if="showPrefix" class="pk-prefix">SO-</span>
+                    <input ref="scan" v-model="scanText" :inputmode="keyboard ? 'text' : 'none'" autocomplete="off" autocapitalize="characters"
+                        spellcheck="false" :placeholder="screen === 'pick' ? $tp('Scan an item') : $tp('Order No')"
+                        :title="screen === 'pick' ? $tp('Scan an item') : $tp('Scan or type the order number')" :disabled="busy">
+                </label>
                 <button type="button" :class="['pk-kb', { on: keyboard }]" :title="$tp('Keyboard')" @click.stop="toggleKeyboard">
                     <i class="el-icon-edit" />
                 </button>
@@ -218,13 +224,12 @@ import { setLanguage } from '@/lang'
 const DEFAULT_REASONS = ['Out of stock', 'Cannot find it', 'Cancelled', 'Not a stock item', 'Other']
 const codeKey = v => String(v == null ? '' : v).replace(/\s+/g, '').toUpperCase()
 
-// The order box starts with "SO-". The SO paper's barcode carries "SO-" too,
-// so a scan lands as "SO-SO-95000": any run of leading "SO-" / "SO" (typed
-// again, scanned, any case) collapses to the one prefix. Deleting the prefix
-// puts it back.
+// The order box shows "SO-" in front (a label); the picker types the number
+// or scans the SO paper, whose barcode carries "SO-" itself. Only on Enter:
+// any leading "SO" / "SO-" (scanned, typed again, any case, stray dashes)
+// goes, and "SO-" is put back in front.
 const ORDER_PREFIX = 'SO-'
-const orderRest = v => String(v == null ? '' : v).replace(/^\s*(?:SO\s*-?\s*)+/i, '').replace(/^\s+/, '')
-const withOrderPrefix = v => ORDER_PREFIX + orderRest(v)
+const orderRest = v => String(v == null ? '' : v).replace(/\s+/g, '').replace(/^(?:SO-*)+/i, '').replace(/^-+/, '')
 // What is looked up: "SO-<number>"; a packing slip (P27505) or an invoice
 // (INV-158011) scanned into the box goes as itself.
 const orderCode = v => {
@@ -260,7 +265,7 @@ export default {
     data() {
         return {
             screen: 'find', // find | choose | pick | done
-            scanText: ORDER_PREFIX,
+            scanText: '',
             keyboard: false,
             busy: false,
             flash: { text: '', type: '' },
@@ -326,21 +331,19 @@ export default {
             if (s >= 3600) return `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`
             return `${Math.floor(s / 60)}:${pad(s % 60)}`
         },
+        // the "SO-" label: finding an order and the box empty or digits only
+        // (a scanned "SO-…" / "P…" / "INV-…" shows as itself)
+        showPrefix() {
+            return this.screen !== 'pick' && !/^\s*[A-Za-z]/.test(this.scanText)
+        },
         // something to look up beyond the "SO-" prefix
         hasCode() {
             return this.screen === 'pick' ? !!this.scanText.trim() : !!orderCode(this.scanText)
         }
     },
     watch: {
-        // the order box keeps exactly one "SO-" in front
-        scanText(v) {
-            if (this.screen === 'pick') return
-            const fixed = withOrderPrefix(v)
-            if (fixed !== v) this.scanText = fixed
-        },
-        // items are scanned into an empty box; orders after the prefix
-        screen(s) {
-            this.scanText = s === 'pick' ? '' : ORDER_PREFIX
+        screen() {
+            this.scanText = ''
             this.refocus()
         }
     },
@@ -356,8 +359,10 @@ export default {
     },
     mounted() {
         this.refocus()
+        document.addEventListener('keydown', this.onDocKey, true)
     },
     beforeDestroy() {
+        document.removeEventListener('keydown', this.onDocKey, true)
         clearInterval(this.ticker)
         clearTimeout(this.flashTimer)
         if (this.syncTimer) this.syncProgress()
@@ -380,7 +385,7 @@ export default {
                 const el = this.$refs.scan
                 if (!el || this.busy) return
                 el.focus()
-                // the caret after "SO-", so a scan / typing goes on the end
+                // the caret at the end, so a scan / typing goes on the end
                 const n = el.value.length
                 try { el.setSelectionRange(n, n) } catch (e) { /* not a text box */ }
             })
@@ -447,10 +452,31 @@ export default {
                 if (code) this.scanItem(code)
             } else {
                 const code = orderCode(this.scanText)
-                this.scanText = ORDER_PREFIX
+                this.scanText = ''
                 if (code) this.find(code)
             }
             this.refocus()
+        },
+        // A PDA scanner types like a keyboard into whatever has focus. If the
+        // box lost it (a button was tapped), the keys would go nowhere: catch
+        // them here and put them in the box; Enter looks the code up.
+        onDocKey(e) {
+            const box = this.$refs.scan
+            if (!box || e.target === box || this.busy || !this.allowed) return
+            if (this.shortFor || this.confirmOpen) return
+            if ([...document.querySelectorAll('.el-message-box__wrapper')].some(w => w.style.display !== 'none')) return
+            const t = e.target
+            if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return
+            if (e.ctrlKey || e.altKey || e.metaKey) return
+            if (e.key === 'Enter') {
+                if (this.hasCode) { e.preventDefault(); this.onScan() }
+                return
+            }
+            if (e.key && e.key.length === 1) {
+                e.preventDefault()
+                this.scanText += e.key
+                box.focus()
+            }
         },
         async find(code) {
             this.busy = true
@@ -801,8 +827,13 @@ $blue: #1f5fbf;
 }
 .pk-link { background: none; border: 0; color: $blue; text-decoration: underline; font-size: 14px; padding: 8px 4px; cursor: pointer; }
 .pk-scan { display: flex; gap: 6px; padding: 8px 10px; background: #fff; border-bottom: 1px solid #e5e7eb; flex: none; }
+.pk-field {
+    flex: 1; min-width: 0; display: flex; align-items: center; height: 48px; border: 2px solid $blue; border-radius: 8px;
+    padding: 0 10px; background: #fff; cursor: text;
+}
+.pk-prefix { flex: none; font-size: 18px; font-weight: 600; color: #374151; }
 .pk-scan input {
-    flex: 1; min-width: 0; height: 48px; border: 2px solid $blue; border-radius: 8px; padding: 0 10px;
+    flex: 1; min-width: 0; height: 100%; border: 0; padding: 0; background: transparent;
     font-size: 18px; font-weight: 600; outline: none; text-transform: uppercase;
 }
 .pk-scan input::placeholder { text-transform: none; font-weight: 400; font-size: 16px; color: #9ca3af; }
