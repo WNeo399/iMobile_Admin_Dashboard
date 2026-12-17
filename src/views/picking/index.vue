@@ -1,7 +1,7 @@
 <template>
     <!-- Warehouse picking on a PDA (2026-11-16): full screen, no sidebar. The
          PDA's scanner types into the scan box and presses Enter. -->
-    <div class="pk" @click="refocus" @mousedown="keepFocus">
+    <div :class="['pk', { 'pk-busy': busy }]" @click="refocus" @mousedown="keepFocus">
         <header class="pk-head">
             <div class="pk-title">
                 <i class="el-icon-s-order" /> {{ $tp('Picking') }}
@@ -28,10 +28,19 @@
                  scanned) goes by it: SO- sales order, INV- invoice, P package.
                  Nothing touches the box while the scanner types (key by key):
                  the code is read on Enter. -->
-            <form v-if="screen !== 'done'" class="pk-scan" @submit.prevent="onScan">
+            <!-- which system the order is in (user 2026-12-17): InFlow numbers start
+                 with SO- too, so the picker says, rather than the code guessing.
+                 Remembered on this PDA. -->
+            <div v-if="screen !== 'pick' && screen !== 'done'" class="pk-source" role="radiogroup" :aria-label="$tp('Order system')">
+                <button v-for="s in sources" :key="s" type="button" role="radio" :aria-checked="String(source === s)"
+                    :class="['pk-source-btn', s, { on: source === s }]" @click.stop="setSource(s)">
+                    {{ s === 'zoho' ? 'Zoho' : 'InFlow' }}
+                </button>
+            </div>
+            <form v-if="screen !== 'done'" :class="['pk-scan', { 'pk-wide': screen === 'pick', 'pk-under-source': screen !== 'pick' }]" @submit.prevent="onScan">
                 <label class="pk-field">
                     <input ref="scan" v-model="scanText" :inputmode="keyboard ? 'text' : 'none'" autocomplete="off" autocapitalize="characters"
-                        spellcheck="false" :placeholder="screen === 'pick' ? $tp('Scan an item') : $tp('SO, INV or P number')"
+                        spellcheck="false" :placeholder="screen === 'pick' ? $tp('Scan an item') : source === 'inflow' ? $tp('InFlow order number') : $tp('SO, INV or P number')"
                         :title="screen === 'pick' ? $tp('Scan an item') : $tp('Scan or type the order number')">
                 </label>
                 <!-- on-screen keyboard on / hidden, remembered on this PDA (2026-12-16) -->
@@ -40,9 +49,17 @@
                 </button>
                 <!-- never disabled: a disabled submit button makes the browser ignore
                      Enter in the box, i.e. the scanner's Enter (onScan checks instead) -->
-                <button type="submit" :class="['pk-go', { dim: busy || !hasCode }]">{{ screen === 'pick' ? $tp('Add') : $tp('Find') }}</button>
+                <button type="submit" :class="['pk-go', { dim: busy || !hasCode }]">
+                    <i v-if="busy" class="el-icon-loading" /><template v-else>{{ screen === 'pick' ? $tp('Add') : $tp('Find') }}</template>
+                </button>
             </form>
-            <div v-if="flash.text" :class="['pk-flash', flash.type]">{{ flash.text }}</div>
+            <!-- what the page is waiting for (2026-12-17): searching / opening an
+                 order, submitting — the page underneath is dimmed meanwhile -->
+            <div v-if="busy" :class="['pk-loading', { 'pk-wide': screen === 'pick' }]">
+                <i class="el-icon-loading" /> {{ loading || $tp('Loading…') }}
+                <span class="pk-loading-bar" />
+            </div>
+            <div v-else-if="flash.text" :class="['pk-flash', flash.type, { 'pk-wide': screen === 'pick' }]">{{ flash.text }}</div>
 
             <!-- ── find ── -->
             <main v-if="screen === 'find'" class="pk-body">
@@ -57,11 +74,17 @@
                     <button v-for="u in serverUnfinished" :key="u._id" type="button" class="pk-cand pk-unfinished"
                         @click.stop="open({ source: u.source, id: u.orderId, number: u.orderNumber }, { carryOn: true })">
                         <div class="pk-cand-top">
-                            <span><b>{{ u.orderNumber }}</b> <span :class="['pk-src', u.source]">{{ u.source === 'zoho' ? 'Zoho' : 'InFlow' }}</span></span>
+                            <span>
+                                <b>{{ u.orderNumber }}</b> <span :class="['pk-src', u.source]">{{ u.source === 'zoho' ? 'Zoho' : 'InFlow' }}</span>
+                                <span v-if="u.heldAt" class="pk-held">{{ $tp('On hold') }}</span>
+                            </span>
                             <b>{{ u.totals.picked }} / {{ u.totals.ordered }}</b>
                         </div>
-                        <div class="pk-muted pk-ellipsis">{{ u.customer }} · {{ $tp('Started {t}', { t: dateTime(u.startedAt) }) }}</div>
-                        <div class="pk-carry">{{ $tp('Tap to carry on') }}</div>
+                        <div class="pk-muted pk-ellipsis"><template v-if="u.customer">{{ u.customer }} · </template>{{ $tp('Started {t}', { t: dateTime(u.startedAt) }) }}</div>
+                        <div class="pk-carry">
+                            {{ $tp('Tap to carry on') }}
+                            <span class="pk-link pk-link-inline" role="button" @click.stop="discardUnfinished(u)">{{ $tp('Discard') }}</span>
+                        </div>
                     </button>
                 </template>
                 <div class="pk-section">{{ $tp('My picks today') }}</div>
@@ -83,16 +106,23 @@
                 <div class="pk-section">{{ $tp('Which order?') }}</div>
                 <button v-for="c in candidates" :key="c.source + c.id" type="button" class="pk-cand" @click.stop="choose(c)">
                     <div><b>{{ c.number }}</b> <span :class="['pk-src', c.source]">{{ c.source === 'zoho' ? 'Zoho' : 'InFlow' }}</span></div>
-                    <div class="pk-muted">{{ c.customer }} · {{ c.date }}</div>
+                    <div class="pk-muted"><template v-if="c.customer">{{ c.customer }} · </template>{{ c.date }}</div>
                     <div v-if="c.lastPick" class="pk-warn">{{ $tp('Picked by {by} at {t}', { by: c.lastPick.by, t: dateTime(c.lastPick.at) }) }}</div>
                     <div v-if="c.picking && c.picking.by === myName" class="pk-warn">{{ $tp('Your unfinished pick since {t}', { t: time(c.picking.at) }) }}</div>
                     <div v-else-if="c.picking && c.picking.locked" class="pk-warn"><i class="el-icon-lock" /> {{ $tp('Locked — {by} is picking it since {t}', { by: c.picking.by, t: time(c.picking.at) }) }}</div>
+                    <div v-else-if="c.picking" class="pk-warn"><i class="el-icon-video-pause" /> {{ c.picking.held ? $tp('On hold — {by} put it aside', { by: c.picking.by }) : $tp('Unfinished — {by} stopped picking', { by: c.picking.by }) }}</div>
                 </button>
-                <button type="button" class="pk-btn" @click.stop="reset">{{ $tp('Back') }}</button>
+                <button type="button" class="pk-btn" @click.stop="reset">{{ $tp('Back to search') }}</button>
             </main>
 
             <!-- ── picking ── -->
             <main v-else-if="screen === 'pick'" class="pk-body pk-picking">
+                <!-- desktop (2026-12-17): .pk-side is a side panel (order, warnings,
+                     Submit / Exit) next to .pk-lines. On a PDA both boxes vanish
+                     (display: contents) and the page is as before. -->
+                <!-- a div, not <aside>: the app's global styles give every aside a
+                     grey box, padding and a 32px line height -->
+                <div class="pk-side">
                 <!-- pinned while the lines scroll (2026-12-16): which order, how far -->
                 <div class="pk-order">
                     <div class="pk-order-top">
@@ -100,7 +130,7 @@
                         <span class="pk-count">{{ pickedUnits }} / {{ orderedUnits }}<template v-if="shortUnits"> · <span class="pk-warn">{{ $tp('{n} short', { n: shortUnits }) }}</span></template></span>
                     </div>
                     <div class="pk-progress"><span :style="{ width: progress + '%' }" /></div>
-                    <div class="pk-muted pk-ellipsis">{{ order.customer }} · {{ $tp('Started {t}', { t: time(startedAt) }) }}</div>
+                    <div class="pk-muted pk-ellipsis"><template v-if="order.customer">{{ order.customer }} · </template>{{ $tp('Started {t}', { t: time(startedAt) }) }}</div>
                 </div>
                 <div v-if="previous.length" class="pk-warn pk-prev">
                     <i class="el-icon-warning-outline" /> {{ $tp('Already picked by {by} at {t}', { by: previous[0].picker, t: dateTime(previous[0].submittedAt) }) }}
@@ -108,14 +138,30 @@
                 <div v-for="p in inProgress" :key="p._id" class="pk-warn pk-prev">
                     <i class="el-icon-warning-outline" /> {{ $tp('Also being picked by {by} since {t}', { by: p.picker, t: time(p.startedAt) }) }}
                 </div>
+                <!-- desktop only (the PDA has the footer) -->
+                <div class="pk-side-actions">
+                    <button type="button" class="pk-btn pk-primary" :disabled="busy" @click.stop="startSubmit">{{ $tp('Submit pick') }}</button>
+                    <button type="button" class="pk-btn" @click.stop="exitPick">{{ $tp('Exit') }}</button>
+                </div>
+                </div>
 
+                <div class="pk-lines">
                 <div v-for="l in sortedLines" :key="l.key" :ref="'line-' + l.key" :class="['pk-line', lineState(l), { hit: l.key === lastHit }]">
                     <div class="pk-line-top">
                         <span class="pk-bin">{{ l.location || $tp('No bin') }}</span>
                         <span class="pk-qty"><b>{{ l.picked }}</b> / {{ l.qty }}</span>
                     </div>
-                    <div class="pk-name">{{ l.name }}</div>
-                    <div class="pk-sku">{{ l.sku }}<template v-if="l.barcode && l.barcode !== l.sku"> · {{ l.barcode }}</template></div>
+                    <!-- the item's photo (2026-12-17): from the website; tap = large -->
+                    <div class="pk-item">
+                        <button type="button" class="pk-thumb" :disabled="!hasPhoto(l)" @click.stop="zoomed = l">
+                            <img v-if="hasPhoto(l)" :src="l.image" alt="" loading="lazy" decoding="async" @error="$set(l, 'imageBad', true)">
+                            <i v-else class="el-icon-picture-outline" />
+                        </button>
+                        <div class="pk-item-text">
+                            <div class="pk-name" :title="l.name">{{ l.name }}</div>
+                            <div class="pk-sku">{{ l.sku }}<template v-if="l.barcode && l.barcode !== l.sku"> · {{ l.barcode }}</template></div>
+                        </div>
+                    </div>
                     <div v-if="l.reason && l.picked < l.qty" class="pk-reason">{{ $tp('Short') }}: {{ $tp(l.reason) }}</div>
                     <div class="pk-actions">
                         <button type="button" class="pk-step" :disabled="l.picked <= 0" @click.stop="step(l, -1)">−</button>
@@ -123,6 +169,7 @@
                         <button type="button" class="pk-small" :disabled="l.picked >= l.qty" @click.stop="pickAll(l)">{{ $tp('All') }}</button>
                         <button type="button" class="pk-small pk-short-btn" :disabled="l.picked >= l.qty" @click.stop="askShort(l)">{{ $tp('Short') }}</button>
                     </div>
+                </div>
                 </div>
             </main>
 
@@ -138,6 +185,15 @@
                     <div class="pk-lock-title"><i class="el-icon-lock" /> {{ $tp('Locked — {by} is picking this order', { by: status.open.by }) }}</div>
                     <div>{{ $tp('Since {t} · {p} of {n} picked', { t: time(status.open.since), p: status.open.totals.picked, n: status.open.totals.ordered }) }}</div>
                     <div class="pk-muted">{{ $tp('Free again at {t} if nothing more is scanned, or a supervisor can release it', { t: dateTime(status.open.until) }) }}</div>
+                </div>
+
+                <!-- someone's pick on hold (or idle past the lock): carried on from here -->
+                <div v-if="!lockedByOther && status.open && !status.open.mine" class="pk-hold">
+                    <div class="pk-hold-title"><i class="el-icon-video-pause" />
+                        {{ status.open.heldAt ? $tp('On hold — {by} put it aside', { by: status.open.by }) : $tp('Unfinished — {by} stopped picking', { by: status.open.by }) }}
+                    </div>
+                    <div>{{ $tp(status.open.heldAt ? 'On hold since {t} · {p} of {n} picked' : 'Last scan {t} · {p} of {n} picked', { t: dateTime(status.open.heldAt || status.open.lastAt), p: status.open.totals.picked, n: status.open.totals.ordered }) }}</div>
+                    <div class="pk-muted">{{ $tp('Open it to carry that pick on, or start over') }}</div>
                 </div>
 
                 <template v-if="status.lastPick">
@@ -161,12 +217,12 @@
                         <div v-if="l.short" class="pk-reason">{{ $tp('Short') }}: {{ $tp(l.reason) }}</div>
                     </div>
                 </template>
-                <div v-else-if="!lockedByOther" class="pk-muted">{{ $tp('Not picked yet') }}</div>
+                <div v-else-if="!lockedByOther && !status.open" class="pk-muted">{{ $tp('Not picked yet') }}</div>
 
                 <div class="pk-st-foot">
-                    <button type="button" class="pk-btn" @click.stop="reset">{{ $tp('Back') }}</button>
+                    <button type="button" class="pk-btn" @click.stop="reset">{{ $tp('Back to search') }}</button>
                     <button v-if="!lockedByOther" type="button" class="pk-btn pk-primary" :disabled="busy" @click.stop="pickAgain">
-                        {{ status.lastPick ? $tp('Pick again') : $tp('Start picking') }}
+                        {{ status.open && !status.open.mine ? $tp('Open the pick') : status.lastPick ? $tp('Pick again') : $tp('Start picking') }}
                     </button>
                 </div>
             </main>
@@ -187,6 +243,17 @@
                 <button type="button" class="pk-btn pk-primary" :disabled="busy" @click.stop="startSubmit">{{ $tp('Submit pick') }}</button>
             </footer>
         </template>
+
+        <!-- a line's photo, large: any tap closes it -->
+        <div v-if="zoomed" class="pk-modal pk-zoom" @click.stop="closeZoom">
+            <div class="pk-zoom-box">
+                <img :src="zoomed.image" alt="">
+                <div class="pk-zoom-text">
+                    <b>{{ zoomed.location || $tp('No bin') }}</b> · <span class="pk-sku">{{ zoomed.sku }}</span>
+                    <div>{{ zoomed.name }}</div>
+                </div>
+            </div>
+        </div>
 
         <!-- short reason -->
         <div v-if="shortFor" class="pk-modal" @click.stop>
@@ -219,7 +286,7 @@
 </template>
 
 <script>
-import { findPickOrder, startPick, submitPick, sendPickProgress, discardPick, getMyPicks, getPickStatus } from '@/api/picking'
+import { findPickOrder, startPick, submitPick, sendPickProgress, holdPick, discardPick, getMyPicks, getPickStatus, getOfficeInflowOrder, keepInflowOrder } from '@/api/picking'
 import { setLanguage } from '@/lang'
 
 // user 2026-12-16: "Damaged" out, "Cancelled" in (the server sends the list too)
@@ -244,7 +311,19 @@ const orderCode = v => {
     if ((m = c.match(/^P-*(\d+)$/))) return 'P' + m[1]
     return c
 }
+// What an InFlow code is asked for (the office server wants the EXACT order
+// number): 261372 / SO261372 / SO-261372 → SO-261372 (short ones also
+// zero-padded: 3894 → SO-3894, then SO-003894); anything else — a number
+// with a suffix like SO-261381(PO8021), BS_111380 — exactly as scanned.
+const inflowNumbers = c => {
+    const m = c.match(/^(?:SO-*)?(\d+)$/)
+    if (!m) return [c]
+    const out = ['SO-' + m[1]]
+    if (m[1].length < 6) out.push('SO-' + m[1].padStart(6, '0'))
+    return out
+}
 const KEYBOARD_KEY = 'pick-keyboard'
+const SOURCE_KEY = 'pick-source' // the Zoho / InFlow switch on this PDA
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
 
 let audio = null
@@ -283,6 +362,7 @@ export default {
             // Enter while a lookup was running: done when it ends
             pendingScan: false,
             busy: false,
+            loading: '', // the loading banner's words
             flash: { text: '', type: '' },
             flashTimer: null,
             mine: [],
@@ -298,12 +378,16 @@ export default {
             clientId: '',
             lastHit: '',
             shortFor: null,
+            zoomed: null, // the line whose photo is shown large
+            sources: ['zoho', 'inflow'],
+            source: localStorage.getItem(SOURCE_KEY) === 'inflow' ? 'inflow' : 'zoho',
             confirmOpen: false,
             done: null,
             saved: null,
             now: Date.now(),
             ticker: null,
-            syncTimer: null
+            syncTimer: null,
+            syncing: null
         }
     },
     computed: {
@@ -468,7 +552,25 @@ export default {
         },
 
         // ── scanning ──
+        setSource(s) {
+            if (this.source === s) return
+            this.source = s
+            try { localStorage.setItem(SOURCE_KEY, s) } catch (e) { /* private mode */ }
+            // a "not found in <the other system>" message no longer applies
+            clearTimeout(this.flashTimer)
+            this.flash = { text: '', type: '' }
+            this.refocus()
+        },
+        hasPhoto(l) {
+            return !!(l && l.image && !l.imageBad)
+        },
+        closeZoom() {
+            this.zoomed = null
+            this.refocus()
+        },
         onScan() {
+            // a scan while a photo is open: the photo makes way
+            this.zoomed = null
             if (this.busy) { this.pendingScan = true; return }
             // the box itself: a scanner typing through the keyboard system can
             // still be mid-"composition", which v-model hasn't picked up yet
@@ -479,7 +581,9 @@ export default {
                 this.scanText = ''
                 if (code) this.scanItem(code)
             } else {
-                const code = orderCode(raw)
+                // Zoho: the prefix rules (no prefix = SO-, INV-, P); InFlow: as
+                // typed — the server knows its SO-003894 / BS_111380 numbers
+                const code = this.source === 'inflow' ? codeKey(raw) : orderCode(raw)
                 this.scanText = ''
                 if (code) this.find(code)
             }
@@ -509,14 +613,17 @@ export default {
             }
         },
         async find(code) {
+            if (this.source === 'inflow') return this.findInflow(code)
+            const src = 'Zoho'
+            this.loading = this.$tp('Searching {src} for {code}…', { src, code })
             this.busy = true
             try {
-                const r = await findPickOrder(code)
+                const r = await findPickOrder(code, this.source)
                 const c = r.candidates || []
                 if (!c.length) {
                     beep(false)
                     // the page's own (translated) words, not the server's English
-                    this.say(r.zohoError ? this.$tp('Zoho could not be checked: {e}', { e: r.zohoError }) : this.$tp('No order found for {code}', { code }), 'err')
+                    this.say(r.zohoError ? this.$tp('Zoho could not be checked: {e}', { e: r.zohoError }) : this.$tp('No {src} order found for {code}', { src, code }), 'err')
                     return
                 }
                 if (r.zohoError) this.say(this.$tp('Zoho could not be checked: {e}', { e: r.zohoError }), 'err')
@@ -526,6 +633,35 @@ export default {
                 this.screen = 'choose'
             } catch (e) {
                 beep(false)
+            } finally {
+                this.busy = false
+                this.refocus()
+            }
+        },
+        // InFlow (user 2026-12-17): asked from the office InFlow server, which
+        // only the office network reaches; the order is then kept on our server
+        // for the pick (it can't reach the office one itself)
+        async findInflow(code) {
+            const numbers = inflowNumbers(code)
+            this.loading = this.$tp('Searching {src} for {code}…', { src: 'InFlow', code: numbers[0] })
+            this.busy = true
+            try {
+                let office = null
+                for (const n of numbers) {
+                    office = await getOfficeInflowOrder(n)
+                    if (office) break
+                }
+                if (!office) {
+                    beep(false)
+                    this.say(this.$tp('No {src} order found for {code}', { src: 'InFlow', code: numbers[0] }), 'err')
+                    return
+                }
+                const r = await keepInflowOrder(office)
+                await this.choose(r.candidate)
+            } catch (e) {
+                beep(false)
+                if (e && e.office === 'timeout') this.say(this.$tp('No answer from the office InFlow server — if Chrome asks to allow local network access, tap Allow'), 'err')
+                else if (e && e.office) this.say(this.$tp('Can not reach the office InFlow server — the PDA must be on the office Wi-Fi'), 'err')
             } finally {
                 this.busy = false
                 this.refocus()
@@ -545,6 +681,7 @@ export default {
             return { order: { source: c.source, id: c.id, number: c.number, customer: c.customer }, open: r.open, lastPick: r.lastPick, picks: r.picks || 0 }
         },
         async showStatus(c) {
+            this.loading = this.$tp('Opening {no}…', { no: c.number })
             this.busy = true
             try {
                 this.status = await this.loadStatus(c)
@@ -569,13 +706,14 @@ export default {
         async open(c, opts = {}) {
             // the unfinished pick on this device: the same order carries on;
             // another one is only dropped when the picker says so
+            // another order's unfinished pick on this device: put on hold, not
+            // dropped (user 2026-12-17) — kept for later or for a colleague
+            let heldNote = ''
             if (this.saved && this.saved.order) {
                 if (this.saved.order.source === c.source && String(this.saved.order.id) === String(c.id)) { this.resume(); return }
-                const ok = await this.$confirm(this.$tp('Discard the unfinished pick of {no}?', { no: this.saved.order.number }), this.$tp('Discard'), { type: 'warning', customClass: 'pk-msgbox' })
-                    .then(() => true, () => false)
-                if (!ok) { this.reset(); return }
-                this.dropSaved()
+                heldNote = await this.holdSaved()
             }
+            this.loading = this.$tp('Opening {no}…', { no: c.number })
             this.busy = true
             try {
                 // the pick record starts here, on the server's clock (2026-12-16)
@@ -583,11 +721,20 @@ export default {
                 let r = await startPick({ clientId, source: c.source, id: c.id })
                 // someone else has it open: locked — show who, nothing is created
                 if (r.locked) { await this.lockedAnswer(c, r); return }
+                // a colleague's pick on hold (or idle past the lock): carry it on
+                // (taken over, with its counts) or start over
+                if (r.held) {
+                    const take = await this.askTakeOver(r)
+                    if (take === null) { this.reset(); return }
+                    r = await startPick({ clientId, source: c.source, id: c.id, ...(take ? { takeOver: r.held._id } : { fresh: true }) })
+                    if (r.locked) { await this.lockedAnswer(c, r); return }
+                    if (r.held) { beep(false); this.say(this.$tp('Someone else just opened this pick — try again'), 'err'); this.reset(); return }
+                }
                 // the picker's own unfinished pick of this order on the server
                 // (another PDA, or this one's copy was lost): carry on or start over
                 let carried = null
                 if (r.resumable) {
-                    const carry = opts.carryOn ? true : await this.askCarryOn(r)
+                    const carry = opts.carryOn || r.takenOver ? true : await this.askCarryOn(r)
                     if (carry === null) { this.reset(); return }
                     if (carry) {
                         carried = r.resumable
@@ -619,9 +766,12 @@ export default {
                 this.lastHit = ''
                 this.screen = 'pick'
                 beep(true)
-                this.say(carried
-                    ? this.$tp('Carried on — {p} of {t} picked', { p: this.pickedUnits, t: this.orderedUnits })
-                    : this.$tp('{n} lines — start scanning', { n: this.lines.length }), 'ok')
+                const msg = r.takenOver
+                    ? this.$tp('Carried on the pick of {by} — {p} of {t} picked', { by: r.takenOver.from, p: this.pickedUnits, t: this.orderedUnits })
+                    : carried
+                        ? this.$tp('Carried on — {p} of {t} picked', { p: this.pickedUnits, t: this.orderedUnits })
+                        : this.$tp('{n} lines — start scanning', { n: this.lines.length })
+                this.say(heldNote ? heldNote + ' · ' + msg : msg, 'ok')
                 this.save()
             } catch (e) {
                 beep(false)
@@ -649,15 +799,48 @@ export default {
                 { confirmButtonText: this.$tp('Carry on'), cancelButtonText: this.$tp('Start over'), distinguishCancelAndClose: true, type: 'warning', customClass: 'pk-msgbox' }
             ).then(() => true, action => (action === 'cancel' ? false : null))
         },
+        // a colleague's unfinished pick: true = carry it on, false = start
+        // over, null = closed (do neither)
+        askTakeOver(r) {
+            const h = r.held
+            const t = h.totals || {}
+            const args = { by: h.by, no: r.order.number, t: this.dateTime(h.heldAt || h.lastAt), p: t.picked || 0, n: t.ordered || 0 }
+            return this.$confirm(
+                h.heldAt ? this.$tp('{by} put {no} on hold at {t} with {p} of {n} picked', args) : this.$tp('{by} stopped picking {no} at {t} with {p} of {n} picked', args),
+                this.$tp('Unfinished pick'),
+                { confirmButtonText: this.$tp('Carry on'), cancelButtonText: this.$tp('Start over'), distinguishCancelAndClose: true, type: 'warning', customClass: 'pk-msgbox' }
+            ).then(() => true, action => (action === 'cancel' ? false : null))
+        },
+        // another order scanned while picking: put this one on hold and open it
+        askSwitchOrder(raw) {
+            const no = this.order && this.order.number
+            const code = this.source === 'inflow' ? codeKey(raw) : orderCode(raw)
+            beep(false)
+            this.$confirm(this.$tp('Put {no} on hold and open {code}?', { no, code }), this.$tp('Another order'),
+                { confirmButtonText: this.$tp('Put on hold'), cancelButtonText: this.$tp('Keep picking'), type: 'warning', customClass: 'pk-msgbox' })
+                .then(async() => {
+                    // kept as this device's unfinished pick: put on hold when the
+                    // new order opens (open → holdSaved); if it isn't found, it
+                    // is still there to carry on
+                    this.save()
+                    clearTimeout(this.syncTimer)
+                    this.syncTimer = null
+                    this.loadSaved()
+                    this.reset()
+                    await this.find(code)
+                })
+                .catch(() => this.refocus())
+        },
         scanItem(code) {
             const k = codeKey(code)
             let hits = this.lines.filter(l => l.codes.includes(k))
             // a label with the plain SKU on a variant line ("16269" → "16269-INCELL")
             if (!hits.length) hits = this.lines.filter(l => l.codes.some(c => c.split('-')[0] === k))
             if (!hits.length) {
+                // an order number (SO-…, also InFlow's SO-261381(PO8021) / BS_111380)
+                if (/^(SO-?\d+.*|BS[-_]?\d+|P\d+|INV-?\d+)$/.test(k)) { this.askSwitchOrder(code); return }
                 beep(false)
-                const looksLikeOrder = /^(SO-?\d+|P\d+|INV-?\d+)$/.test(k)
-                this.say(looksLikeOrder ? this.$tp('That is an order number — submit or exit this pick first') : this.$tp('Not on this order: {code}', { code }), 'err')
+                this.say(this.$tp('Not on this order: {code}', { code }), 'err')
                 return
             }
             if (new Set(hits.map(l => l.sku)).size > 1) {
@@ -717,6 +900,7 @@ export default {
             if (this.busy) return
             clearTimeout(this.syncTimer)
             this.syncTimer = null
+            this.loading = this.$tp('Submitting…')
             this.busy = true
             try {
                 const r = await submitPick({
@@ -746,12 +930,50 @@ export default {
                 this.busy = false
             }
         },
+        // Exit = on hold (2026-12-17): the counts are kept and the order is
+        // unlocked, so the picker or a colleague can carry it on, on any PDA
         exitPick() {
-            this.$confirm(this.$tp('Leave this pick? It is saved — you can carry on later, on any PDA'), this.$tp('Exit'), { type: 'warning', customClass: 'pk-msgbox' })
-                .then(() => { this.syncProgress(); this.loadSaved(); this.reset() }).catch(() => {})
+            this.$confirm(this.$tp('Put this pick on hold? Its counts are kept — you or a colleague can carry it on later, on any PDA'), this.$tp('Exit'),
+                { confirmButtonText: this.$tp('Put on hold'), cancelButtonText: this.$tp('Keep picking'), type: 'warning', customClass: 'pk-msgbox' })
+                .then(async() => {
+                    const no = this.order && this.order.number
+                    await this.putOnHold(this.clientId, this.lines)
+                    this.clearSaved()
+                    this.reset()
+                    this.say(this.$tp('{no} is on hold', { no }), 'ok')
+                }).catch(() => {})
+        },
+        // the last counts saved + on hold; quiet — a failed call leaves the pick
+        // unfinished (it still frees itself after the lock time)
+        async putOnHold(clientId, lines) {
+            clearTimeout(this.syncTimer)
+            this.syncTimer = null
+            if (!clientId) return
+            // a progress save still on its way would undo the hold
+            await Promise.resolve(this.syncing).catch(() => {})
+            const payload = (lines || []).map(l => ({ key: l.key, picked: l.picked, reason: l.picked < l.qty ? l.reason : '', scans: l.scans, taps: l.taps }))
+            await holdPick({ clientId, lines: payload }).catch(() => {})
+        },
+        // this device's unfinished pick (another order is being opened): on hold
+        async holdSaved() {
+            const s = this.saved
+            if (!s || !s.order) return ''
+            await this.putOnHold(s.clientId, s.lines)
+            this.clearSaved()
+            const note = this.$tp('{no} is on hold', { no: s.order.number })
+            this.say(note, 'ok')
+            return note
+        },
+        discardUnfinished(u) {
+            this.$confirm(this.$tp('Discard the unfinished pick of {no}?', { no: u.orderNumber }), this.$tp('Discard'), { type: 'warning', customClass: 'pk-msgbox' })
+                .then(async() => {
+                    await discardPick(u.clientId).catch(() => {})
+                    this.loadMine()
+                }).catch(() => {})
         },
         reset() {
             this.screen = 'find'
+            this.zoomed = null
             this.order = null
             this.lines = []
             this.candidates = []
@@ -782,9 +1004,9 @@ export default {
             clearTimeout(this.syncTimer)
             this.syncTimer = null
             if (!this.order || !this.clientId || this.screen !== 'pick') return
-            sendPickProgress({ clientId: this.clientId, lines: this.linePayload() })
+            this.syncing = sendPickProgress({ clientId: this.clientId, lines: this.linePayload() })
                 .then(r => {
-                    if (r && r.ignored === 'discarded' && this.screen === 'pick') {
+                    if (r && (r.ignored === 'discarded' || r.ignored === 'taken') && this.screen === 'pick') {
                         beep(false)
                         this.say(this.$tp('This pick was released or taken over — it can not be submitted'), 'err')
                     }
@@ -857,6 +1079,14 @@ $blue: #1f5fbf;
 }
 .pk-link { background: none; border: 0; color: $blue; text-decoration: underline; font-size: 14px; padding: 8px 4px; cursor: pointer; }
 .pk-scan { display: flex; gap: 6px; padding: 8px 10px; background: #fff; border-bottom: 1px solid #e5e7eb; flex: none; }
+/* Zoho / InFlow switch: one white block with the scan box under it */
+.pk-source { display: flex; gap: 6px; padding: 8px 10px 0; background: #fff; flex: none; }
+.pk-source-btn {
+    flex: 1; height: 40px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff;
+    color: #4b5563; font-size: 16px; font-weight: 700;
+}
+.pk-source-btn.zoho.on { background: #075985; border-color: #075985; color: #fff; }
+.pk-source-btn.inflow.on { background: #f1be52; border-color: #f1be52; color: #3d2b00; }
 .pk-field {
     flex: 1; min-width: 0; display: flex; align-items: center; height: 48px; border: 2px solid $blue; border-radius: 8px;
     padding: 0 10px; background: #fff; cursor: text;
@@ -872,6 +1102,19 @@ $blue: #1f5fbf;
 .pk-go { padding: 0 14px; background: $blue; color: #fff; border-color: $blue; font-weight: 600; }
 .pk-go.dim { opacity: .5; }
 .pk-flash { padding: 8px 12px; font-weight: 600; font-size: 16px; flex: none; }
+/* loading banner: words + a running bar along its bottom edge */
+.pk-loading {
+    position: relative; overflow: hidden; display: flex; align-items: center; gap: 8px; flex: none;
+    padding: 10px 12px; background: #e8f0fc; color: $blue; font-weight: 600; font-size: 16px;
+}
+.pk-loading i { font-size: 18px; }
+.pk-loading-bar { position: absolute; left: -40%; bottom: 0; width: 40%; height: 3px; background: $blue; animation: pk-run 1.1s ease-in-out infinite; }
+@keyframes pk-run { from { left: -40%; } to { left: 100%; } }
+/* the page under a running lookup: dimmed (after a beat, so a quick answer
+   doesn't flicker) and not tappable */
+.pk-body { transition: opacity .15s; }
+.pk-busy .pk-body { opacity: .45; pointer-events: none; transition: opacity .2s .15s; }
+.pk-go { min-width: 64px; }
 .pk-flash.ok { background: #dcfce7; color: #166534; }
 .pk-flash.err { background: #fee2e2; color: #b91c1c; }
 .pk-body { flex: 1; overflow-y: auto; padding: 10px; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
@@ -886,7 +1129,7 @@ $blue: #1f5fbf;
 .pk-right { text-align: right; font-size: 13px; }
 .pk-src { font-size: 11px; border-radius: 4px; padding: 1px 6px; margin-left: 4px; background: #eef2f7; color: #374151; font-weight: 600; }
 .pk-src.zoho { background: #e0f2fe; color: #075985; }
-.pk-src.inflow { background: #f3e8ff; color: #6b21a8; }
+.pk-src.inflow { background: #fcefd2; color: #7a5200; }
 .pk-resume { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; border-radius: 10px; padding: 12px; margin-bottom: 12px; font-weight: 600; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .pk-cand { display: block; width: 100%; text-align: left; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 12px; margin-bottom: 8px; font-size: 15px; }
 /* pinned to the top of the list while it scrolls (.pk-body's 10px padding) */
@@ -910,6 +1153,22 @@ $blue: #1f5fbf;
 .pk-bin { font-size: 20px; font-weight: 800; letter-spacing: .02em; color: $blue; }
 .pk-qty { font-size: 22px; white-space: nowrap; }
 /* 2 lines at most, so more lines fit on a PDA screen (bin + SKU say the rest) */
+/* photo + name / SKU */
+.pk-item { display: flex; gap: 10px; align-items: center; margin-top: 4px; min-width: 0; }
+.pk-item-text { flex: 1; min-width: 0; }
+.pk-item .pk-name { margin-top: 0; }
+.pk-thumb {
+    flex: none; width: 48px; height: 48px; padding: 0; border: 1px solid #e5e7eb; border-radius: 8px;
+    background: #fff; overflow: hidden; display: flex; align-items: center; justify-content: center;
+}
+.pk-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.pk-thumb i { font-size: 20px; color: #cbd5e1; }
+.pk-thumb:disabled { background: #f8fafc; }
+.pk-zoom { align-items: center; justify-content: center; padding: 16px; }
+.pk-zoom-box { background: #fff; border-radius: 14px; padding: 12px; width: 100%; max-width: 520px; }
+.pk-zoom-box img { display: block; width: 100%; max-height: 62vh; object-fit: contain; }
+.pk-zoom-text { margin-top: 10px; line-height: 1.4; }
+.pk-zoom-text b { color: $blue; font-size: 17px; }
 .pk-name { margin-top: 4px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .pk-sku { font-family: Menlo, Consolas, monospace; font-size: 13px; color: #4b5563; margin-top: 2px; }
 .pk-reason { color: #b45309; font-size: 13px; font-weight: 600; margin-top: 4px; }
@@ -951,8 +1210,91 @@ $blue: #1f5fbf;
 .pk-st-foot { display: flex; gap: 8px; margin-top: 4px; }
 .pk-st-foot .pk-btn { flex: 1; }
 .pk-cand-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.pk-carry { margin-top: 4px; color: #9a3412; font-weight: 600; font-size: 13px; }
+.pk-carry { margin-top: 4px; color: #9a3412; font-weight: 600; font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
+.pk-link-inline { padding: 4px 0 4px 12px; font-weight: 400; color: #6b7280; }
+.pk-held { font-size: 11px; border-radius: 4px; padding: 1px 6px; margin-left: 4px; background: #e2e8f0; color: #334155; font-weight: 700; }
+.pk-hold { background: #fffbeb; border: 2px solid #fcd34d; color: #78350f; border-radius: 10px; padding: 12px; margin-bottom: 10px; line-height: 1.5; }
+.pk-hold-title { font-size: 17px; font-weight: 700; color: #92400e; margin-bottom: 4px; }
 .pk-sheet { padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+/* desktop side panel + lines box: on a PDA neither box is drawn, so the
+   order bar stays pinned and the lines run as before */
+.pk-side, .pk-lines { display: contents; }
+.pk-side-actions { display: none; }
+
+/* ── wider screens (2026-12-17) ───────────────────────────────────────
+   tablets (≥ 768px): the PDA layout in a centred column, sheets become
+   dialogs. Desktops (≥ 1100px): the pick screen gets a side panel (order,
+   progress, Submit / Exit) and one compact row per line. */
+$narrow: 760px;
+$wide: 1240px;
+@media (min-width: 768px) {
+    .pk-head { padding: 8px max(16px, calc((100% - #{$wide}) / 2)); }
+    .pk-scan, .pk-source, .pk-flash, .pk-loading, .pk-foot {
+        padding-left: max(16px, calc((100% - #{$narrow}) / 2)); padding-right: max(16px, calc((100% - #{$narrow}) / 2));
+    }
+    .pk-scan { padding-top: 12px; padding-bottom: 12px; }
+    .pk-source { padding-top: 12px; }
+    .pk-scan.pk-under-source { padding-top: 8px; }
+    .pk-body { padding: 14px max(16px, calc((100% - #{$narrow}) / 2)); }
+    .pk-order { top: -14px; margin: -14px 0 12px; border: 1px solid #e5e7eb; border-top: 0; border-radius: 0 0 10px 10px; }
+    .pk-modal { align-items: center; justify-content: center; }
+    .pk-sheet { width: 460px; max-width: calc(100vw - 32px); border-radius: 14px; padding: 18px; }
+    .pk button, .pk-cand, .pk-resume { cursor: pointer; }
+}
+@media (min-width: 768px) and (hover: hover) {
+    .pk-cand:hover, .pk-row:hover { border-color: #c7d2fe; box-shadow: 0 1px 4px rgba(31, 95, 191, .12); }
+    .pk-step:not(:disabled):hover, .pk-small:not(:disabled):hover, .pk-kb:hover, .pk-source-btn:not(.on):hover { background: #f3f6fb; }
+    .pk-short-btn:not(:disabled):hover { background: #fff7ed; }
+    .pk-btn:not(:disabled):not(.pk-primary):hover { background: #f3f6fb; }
+    .pk-primary:not(:disabled):hover, .pk-go:hover { filter: brightness(1.08); }
+}
+@media (min-width: 1100px) {
+    .pk-scan.pk-wide, .pk-flash.pk-wide, .pk-loading.pk-wide {
+        padding-left: max(20px, calc((100% - #{$wide}) / 2)); padding-right: max(20px, calc((100% - #{$wide}) / 2));
+    }
+    /* side panel | lines */
+    .pk-picking {
+        display: flex; align-items: flex-start; gap: 20px;
+        padding: 16px max(20px, calc((100% - #{$wide}) / 2));
+    }
+    .pk-side { display: block; flex: none; width: 300px; position: sticky; top: 0; }
+    .pk-lines { display: block; flex: 1; min-width: 0; }
+    .pk-foot { display: none; }
+    .pk-order {
+        position: static; margin: 0 0 12px; padding: 16px; border: 1px solid #e5e7eb; border-radius: 12px; box-shadow: none;
+    }
+    .pk-order-top { flex-wrap: wrap; font-size: 20px; row-gap: 6px; }
+    .pk-count { flex-basis: 100%; margin-left: 0; font-size: 30px; }
+    .pk-count .pk-warn { font-size: 16px; }
+    .pk-progress { height: 10px; margin: 10px 0 8px; }
+    .pk-order .pk-ellipsis { white-space: normal; }
+    .pk-prev { margin: 0 0 10px; padding: 8px 10px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; }
+    .pk-side-actions { display: flex; flex-direction: column; gap: 8px; }
+    .pk-side-actions .pk-btn { margin: 0; }
+    /* one row per line: bin | item, SKU, reason | picked / qty | buttons */
+    .pk-line {
+        display: grid; grid-template-columns: 130px minmax(0, 1fr) 76px auto;
+        grid-template-areas: "bin item qty act" "bin reason qty act";
+        align-items: center; column-gap: 16px; padding: 10px 14px; margin-bottom: 6px; scroll-margin-top: 10px;
+    }
+    /* .pk-line only: the status screen's lines share these class names */
+    .pk-line .pk-line-top { display: contents; }
+    .pk-line .pk-bin { grid-area: bin; font-size: 18px; overflow-wrap: anywhere; }
+    .pk-line .pk-qty { grid-area: qty; text-align: right; font-size: 20px; }
+    .pk-line .pk-item { grid-area: item; margin-top: 0; }
+    .pk-line .pk-thumb { width: 40px; height: 40px; }
+    .pk-line .pk-name { -webkit-line-clamp: 1; }
+    .pk-line .pk-reason { grid-area: reason; margin-top: 2px; }
+    .pk-line .pk-actions { grid-area: act; margin-top: 0; gap: 6px; }
+    .pk-step { width: 44px; height: 40px; font-size: 20px; }
+    .pk-small { height: 40px; padding: 0 12px; font-size: 14px; }
+    .pk-short-btn { margin-left: 0; }
+}
+/* a desktop has no on-screen keyboard to hide */
+@media (min-width: 1100px) and (pointer: fine) {
+    .pk-kb { display: none; }
+}
+
 /* small PDA screens (≤ 360px wide) */
 @media (max-width: 360px) {
     .pk-title { font-size: 15px; }

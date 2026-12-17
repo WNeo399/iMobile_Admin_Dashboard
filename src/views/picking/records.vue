@@ -5,8 +5,10 @@
          Since 2026-12-16 a pick shows up from the moment it starts. -->
     <div class="app-container pr">
         <div class="pr-bar">
-            <el-date-picker v-model="range" type="daterange" size="small" value-format="yyyy-MM-dd" :clearable="false"
-                :start-placeholder="$tp('From')" :end-placeholder="$tp('To')" class="pr-range" @change="load(1)" />
+            <!-- period (2026-12-17): the last 30 / 90 / 180 days or all, not a date picker -->
+            <el-radio-group v-model="days" size="small" @change="load(1)">
+                <el-radio-button v-for="p in periods" :key="p.days" :label="p.days">{{ p.label }}</el-radio-button>
+            </el-radio-group>
             <el-select v-model="picker" size="small" clearable filterable :placeholder="$tp('Picker')" class="pr-sel" @change="load(1)">
                 <el-option v-for="p in pickers" :key="p" :label="p" :value="p" />
             </el-select>
@@ -16,6 +18,7 @@
             </el-select>
             <el-select v-model="status" size="small" clearable :placeholder="$tp('Status')" class="pr-sel" @change="load(1)">
                 <el-option :label="$tp('Picking now')" value="picking" />
+                <el-option :label="$tp('On hold')" value="held" />
                 <el-option :label="$tp('Complete')" value="complete" />
                 <el-option :label="$tp('Short')" value="short" />
                 <el-option :label="$tp('Discarded')" value="discarded" />
@@ -70,6 +73,8 @@
                     <span><b>{{ $tp('Started') }}:</b> {{ fmt(detail.startedAt, true) }}</span>
                     <span><b>{{ $tp('Submitted') }}:</b> {{ fmt(detail.submittedAt, true) }}</span>
                     <span v-if="detail.status === 'picking' && detail.progressAt"><b>{{ $tp('Last scan saved') }}:</b> {{ fmt(detail.progressAt, true) }}</span>
+                    <span v-if="detail.status === 'picking' && detail.heldAt"><b>{{ $tp('On hold') }}:</b> {{ fmt(detail.heldAt, true) }}</span>
+                    <span v-for="(h, i) in detail.handovers || []" :key="'h' + i"><b>{{ $tp('Handed over') }}:</b> {{ h.from }} → {{ h.to }}, {{ fmt(h.at, true) }}</span>
                     <span v-if="detail.status === 'discarded'"><b>{{ $tp('Discarded') }}:</b> {{ fmt(detail.discardedAt, true) }}<template v-if="detail.discardNote"> — {{ detail.discardNote }}</template></span>
                     <el-button v-if="detail.status === 'picking' && canRelease" size="mini" icon="el-icon-unlock" :loading="releasing === detail._id" @click="release(detail)">{{ $tp('Release') }}</el-button>
                     <span><b>{{ $tp('Time taken') }}:</b> {{ duration(took(detail)) }}</span>
@@ -109,13 +114,19 @@
 <script>
 import { listPickRecords, getPickRecord, releasePick } from '@/api/picking'
 
-const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Melbourne' }).format(new Date())
+// the first day of the last n days (today counts as one), Melbourne time like
+// the records' own `day` (YYYY-MM-DD)
+const since = n => {
+    const d = new Date(new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Melbourne' }).format(new Date()) + 'T00:00:00Z')
+    d.setUTCDate(d.getUTCDate() - (n - 1))
+    return d.toISOString().slice(0, 10)
+}
 
 export default {
     name: 'PickRecords',
     data() {
         return {
-            range: [today(), today()],
+            days: 30, // 0 = all
             picker: '',
             source: '',
             status: '',
@@ -132,6 +143,9 @@ export default {
         }
     },
     computed: {
+        periods() {
+            return [30, 90, 180].map(n => ({ days: n, label: this.$tp('{n} Days', { n }) })).concat({ days: 0, label: this.$tp('All') })
+        },
         canPick() {
             return this.$auth.hasPermi('pick:order:pick')
         },
@@ -155,6 +169,7 @@ export default {
         // picking / discarded / submitted (records before 2026-12-16 have no
         // status: submitted); an unfinished pick over 12 h old is stale
         statusOf(r) {
+            if (r.status === 'picking' && r.heldAt) return { label: this.$tp('On hold'), type: 'warning' }
             if (r.status === 'picking') {
                 const old = Date.now() - new Date(r.startedAt).getTime() > 12 * 3600 * 1000
                 return old ? { label: this.$tp('Not submitted'), type: 'info' } : { label: this.$tp('Picking now'), type: '' }
@@ -163,12 +178,13 @@ export default {
             if (r.complete) return { label: this.$tp('Complete'), type: 'success' }
             return { label: this.$tp('{n} short', { n: r.totals.short }), type: 'warning' }
         },
-        // seconds: submitted = start → submit; picking = start → its last saved scan
+        // seconds: submitted = start → submit; picking = start → its last saved
+        // scan; time on hold left out (2026-12-17)
         took(r) {
             if (r.durationSec != null) return r.durationSec
             const end = r.status === 'discarded' ? r.discardedAt : r.progressAt
             if (!r.startedAt || !end) return null
-            return Math.max(0, Math.round((new Date(end) - new Date(r.startedAt)) / 1000))
+            return Math.max(0, Math.round((new Date(end) - new Date(r.startedAt) - (Number(r.heldMs) || 0)) / 1000))
         },
         duration(s) {
             if (s == null) return '—'
@@ -180,8 +196,7 @@ export default {
             this.loading = true
             try {
                 const r = await listPickRecords({
-                    from: this.range && this.range[0],
-                    to: this.range && this.range[1],
+                    from: this.days ? since(this.days) : undefined,
                     picker: this.picker || undefined,
                     source: this.source || undefined,
                     status: this.status || undefined,
@@ -227,7 +242,6 @@ export default {
 <style lang="scss" scoped>
 .pr-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
 .pr-bar .el-button + .el-button { margin-left: 0; }
-.pr-range { width: 250px !important; }
 .pr-sel { width: 130px; }
 .pr-search { width: 220px; }
 .pr-src { margin-left: 6px; }
