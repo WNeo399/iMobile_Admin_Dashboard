@@ -9,6 +9,11 @@ export function findPickOrder(code, source) {
   return request({ url: '/picking/find', method: 'get', params: { code, source: source || undefined } })
 }
 
+// Which item a scanned code is, when it is on no line (exact SKU / barcode, 2026-12-17)
+export function lookupPickCode(code) {
+  return request({ url: '/picking/lookup', method: 'get', params: { code } })
+}
+
 export function getPickOrder(source, id) {
   return request({ url: '/picking/order', method: 'get', params: { source, id } })
 }

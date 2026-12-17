@@ -58,6 +58,9 @@
             <el-table-column :label="$tp('Status')" width="190">
                 <template slot-scope="s">
                     <el-tag size="mini" :type="statusOf(s.row).type" :title="s.row.discardNote || ''">{{ statusOf(s.row).label }}</el-tag>
+                    <!-- items scanned that are not on the order (2026-12-17) -->
+                    <el-tag v-if="s.row.totals && s.row.totals.over" size="mini" type="warning" effect="plain" class="pr-zoho">{{ $tp('{n} more than ordered', { n: s.row.totals.over }) }}</el-tag>
+                    <el-tag v-if="s.row.totals && s.row.totals.extra" size="mini" type="warning" effect="plain" class="pr-zoho">{{ $tp('{n} not on order', { n: s.row.totals.extra }) }}</el-tag>
                     <!-- InFlow: the Zoho stock deduction (2026-12-17) -->
                     <el-tag v-if="zohoOf(s.row)" size="mini" effect="plain" :type="zohoOf(s.row).type" :title="zohoOf(s.row).title" class="pr-zoho">{{ zohoOf(s.row).label }}</el-tag>
                     <!-- an open pick locks its order: a supervisor can free it -->
@@ -84,8 +87,10 @@
                     <span><b>{{ $tp('Time taken') }}:</b> {{ duration(took(detail)) }}</span>
                     <span><b>{{ $tp('Ordered') }}:</b> {{ detail.totals.ordered }}</span>
                     <span><b>{{ $tp('Picked') }}:</b> {{ detail.totals.picked }}</span>
+                    <span v-if="detail.totals.over" class="pr-short">{{ $tp('{n} more than ordered', { n: detail.totals.over }) }}</span>
+                    <span v-if="detail.totals.extra" class="pr-short">{{ $tp('{n} not on order', { n: detail.totals.extra }) }}</span>
                 </div>
-                <el-table :data="detail.lines" size="mini" border :max-height="520">
+                <el-table :data="detail.lines" size="mini" border :max-height="520" :row-class-name="lineClass">
                     <el-table-column :label="$tp('Bin')" prop="location" width="110" />
                     <el-table-column label="SKU" prop="sku" width="140" />
                     <el-table-column :label="$tp('Item')" prop="name" min-width="220" show-overflow-tooltip />
@@ -93,7 +98,9 @@
                     <el-table-column :label="$tp('Picked')" prop="picked" width="70" align="right" />
                     <el-table-column :label="$tp('Short')" width="150">
                         <template slot-scope="s">
-                            <span v-if="s.row.short" class="pr-short">{{ s.row.short }}<template v-if="s.row.reason"> · {{ $tp(s.row.reason) }}</template></span>
+                            <span v-if="s.row.extra" class="pr-short">{{ $tp('Not on this order') }}</span>
+                            <span v-else-if="s.row.over" class="pr-short">{{ $tp('{n} more than ordered', { n: s.row.over }) }}</span>
+                            <span v-else-if="s.row.short" class="pr-short">{{ s.row.short }}<template v-if="s.row.reason"> · {{ $tp(s.row.reason) }}</template></span>
                         </template>
                     </el-table-column>
                     <el-table-column :label="$tp('How')" width="130">
@@ -198,6 +205,10 @@ export default {
         time(d) {
             return d ? new Date(d).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : ''
         },
+        // short, more than ordered, or not on the order: the pick page's orange
+        lineClass({ row }) {
+            return row.extra || row.short || row.over ? 'pr-line-warn' : ''
+        },
         // picking / discarded / submitted (records before 2026-12-16 have no
         // status: submitted); an unfinished pick over 12 h old is stale
         statusOf(r) {
@@ -214,7 +225,7 @@ export default {
         zohoOf(r) {
             const a = r && r.source === 'inflow' && r.status === 'submitted' && r.zohoAdjustment
             if (!a) return null
-            const unlinked = (a.skipped || []).filter(s => s.why !== 'Already deducted by an earlier pick').length
+            const unlinked = (a.skipped || []).filter(s => !['Already deducted by an earlier pick', 'Not on the order', 'More than ordered'].includes(s.why)).length
             if (a.status === 'done') return { type: unlinked ? 'warning' : 'success', label: this.$tp('Zoho deducted'), title: unlinked ? this.$tp('{n} lines not in Zoho', { n: unlinked }) : '' }
             if (a.status === 'skipped') return { type: 'info', label: this.$tp('Zoho: nothing to deduct'), title: unlinked ? this.$tp('{n} lines not in Zoho', { n: unlinked }) : '' }
             if (a.status === 'failed') return { type: 'danger', label: this.$tp('Zoho failed'), title: a.error || '' }
@@ -311,6 +322,7 @@ export default {
 .pr-src { margin-left: 6px; }
 .pr-meta { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-bottom: 10px; font-size: 13px; }
 .pr-short { color: #b45309; font-weight: 600; }
+::v-deep .el-table .pr-line-warn > td { background: #fff7ed; }
 .pr-tap { color: #909399; }
 .pr-muted { margin-top: 8px; font-size: 12px; color: #909399; }
 .pr-release { margin-left: 6px; padding: 0; }

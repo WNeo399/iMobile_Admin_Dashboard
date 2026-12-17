@@ -127,7 +127,7 @@
                 <div class="pk-order">
                     <div class="pk-order-top">
                         <b>{{ order.number }}</b> <span :class="['pk-src', order.source]">{{ order.source === 'zoho' ? 'Zoho' : 'InFlow' }}</span>
-                        <span class="pk-count">{{ pickedUnits }} / {{ orderedUnits }}<template v-if="shortUnits"> · <span class="pk-warn">{{ $tp('{n} short', { n: shortUnits }) }}</span></template></span>
+                        <span class="pk-count">{{ pickedUnits }} / {{ orderedUnits }}<template v-if="shortUnits"> · <span class="pk-warn">{{ $tp('{n} short', { n: shortUnits }) }}</span></template><template v-if="overUnits"> · <span class="pk-warn">{{ $tp('{n} more than ordered', { n: overUnits }) }}</span></template><template v-if="extraUnits"> · <span class="pk-warn">{{ $tp('{n} not on order', { n: extraUnits }) }}</span></template></span>
                     </div>
                     <div class="pk-progress"><span :style="{ width: progress + '%' }" /></div>
                     <div class="pk-muted pk-ellipsis"><template v-if="order.customer">{{ order.customer }} · </template>{{ $tp('Started {t}', { t: time(startedAt) }) }}</div>
@@ -158,16 +158,22 @@
                             <i v-else class="el-icon-picture-outline" />
                         </button>
                         <div class="pk-item-text">
-                            <div class="pk-name" :title="l.name">{{ l.name }}</div>
+                            <div v-if="l.extra && !l.name" class="pk-name pk-muted">{{ l.looking ? $tp('Looking it up…') : $tp('Not in the stock register') }}</div>
+                            <div v-else :class="['pk-name', nameSize(l.name)]">{{ l.name }}</div>
                             <div class="pk-sku">{{ l.sku }}<template v-if="l.barcode && l.barcode !== l.sku"> · {{ l.barcode }}</template></div>
                         </div>
                     </div>
-                    <div v-if="l.reason && l.picked < l.qty" class="pk-reason">{{ $tp('Short') }}: {{ $tp(l.reason) }}</div>
+                    <div v-if="l.extra" class="pk-reason">{{ $tp('Not on this order — check it before it goes out') }}</div>
+                    <div v-else-if="l.picked > l.qty" class="pk-reason">{{ $tp('{n} more than ordered — check it before it goes out', { n: l.picked - l.qty }) }}</div>
+                    <div v-else-if="l.reason && l.picked < l.qty" class="pk-reason">{{ $tp('Short') }}: {{ $tp(l.reason) }}</div>
                     <div class="pk-actions">
                         <button type="button" class="pk-step" :disabled="l.picked <= 0" @click.stop="step(l, -1)">−</button>
-                        <button type="button" class="pk-step" :disabled="l.picked >= l.qty" @click.stop="step(l, 1)">+</button>
-                        <button type="button" class="pk-small" :disabled="l.picked >= l.qty" @click.stop="pickAll(l)">{{ $tp('All') }}</button>
-                        <button type="button" class="pk-small pk-short-btn" :disabled="l.picked >= l.qty" @click.stop="askShort(l)">{{ $tp('Short') }}</button>
+                        <!-- more than ordered is allowed (2026-12-17) -->
+                        <button type="button" class="pk-step" @click.stop="step(l, 1)">+</button>
+                        <template v-if="!l.extra">
+                            <button type="button" class="pk-small" :disabled="l.picked >= l.qty" @click.stop="pickAll(l)">{{ $tp('All') }}</button>
+                            <button type="button" class="pk-small pk-short-btn" :disabled="l.picked >= l.qty" @click.stop="askShort(l)">{{ $tp('Short') }}</button>
+                        </template>
                     </div>
                 </div>
                 </div>
@@ -207,14 +213,16 @@
                         </span>
                     </div>
                     <div class="pk-count-line">{{ $tp('{p} of {t} picked', { p: status.lastPick.totals.picked, t: status.lastPick.totals.ordered }) }}</div>
-                    <div v-for="l in status.lastPick.lines" :key="l.key" :class="['pk-st-line', { short: l.short }]">
+                    <div v-for="l in status.lastPick.lines" :key="l.key" :class="['pk-st-line', { short: l.short || l.extra || l.over }]">
                         <div class="pk-line-top">
                             <span class="pk-bin pk-bin-sm">{{ l.location || $tp('No bin') }}</span>
                             <span class="pk-qty-sm"><b>{{ l.picked }}</b> / {{ l.ordered }}</span>
                         </div>
-                        <div class="pk-name">{{ l.name }}</div>
+                        <div :class="['pk-name', nameSize(l.name)]">{{ l.name || (l.extra ? $tp('Not in the stock register') : '') }}</div>
                         <div class="pk-sku">{{ l.sku }}</div>
-                        <div v-if="l.short" class="pk-reason">{{ $tp('Short') }}: {{ $tp(l.reason) }}</div>
+                        <div v-if="l.extra" class="pk-reason">{{ $tp('Not on this order') }}</div>
+                        <div v-else-if="l.over" class="pk-reason">{{ $tp('{n} more than ordered', { n: l.over }) }}</div>
+                        <div v-else-if="l.short" class="pk-reason">{{ $tp('Short') }}: {{ $tp(l.reason) }}</div>
                     </div>
                 </template>
                 <div v-else-if="!lockedByOther && !status.open" class="pk-muted">{{ $tp('Not picked yet') }}</div>
@@ -235,6 +243,8 @@
                 <p :class="done.complete ? 'pk-ok' : 'pk-warn'">
                     {{ $tp('{p} of {t} picked', { p: done.totals.picked, t: done.totals.ordered }) }}<template v-if="!done.complete"> · {{ $tp('{n} short', { n: done.totals.short }) }}</template>
                 </p>
+                <p v-if="done.totals.over" class="pk-warn">{{ $tp('{n} more than ordered', { n: done.totals.over }) }}</p>
+                <p v-if="done.totals.extra" class="pk-warn">{{ $tp('{n} not on order', { n: done.totals.extra }) }}</p>
                 <!-- InFlow: the picked stock leaves Zoho too (2026-12-17) -->
                 <p v-if="doneZoho" :class="['pk-zoho', doneZoho.cls]"><i :class="doneZoho.icon" /> {{ doneZoho.text }}</p>
                 <button type="button" class="pk-btn pk-primary" @click.stop="reset">{{ $tp('Next order') }}</button>
@@ -288,12 +298,23 @@
 </template>
 
 <script>
-import { findPickOrder, startPick, submitPick, sendPickProgress, holdPick, discardPick, getMyPicks, getPickStatus, getOfficeInflowOrder, keepInflowOrder } from '@/api/picking'
+import { findPickOrder, startPick, submitPick, sendPickProgress, holdPick, discardPick, getMyPicks, getPickStatus, getOfficeInflowOrder, keepInflowOrder, lookupPickCode } from '@/api/picking'
 import { setLanguage } from '@/lang'
 
 // user 2026-12-16: "Damaged" out, "Cancelled" in (the server sends the list too)
 const DEFAULT_REASONS = ['Out of stock', 'Cannot find it', 'Cancelled', 'Not a stock item', 'Other']
 const codeKey = v => String(v == null ? '' : v).replace(/\s+/g, '').toUpperCase()
+// a barcode compared without the leading zeros of a numeric code: a UPC-A
+// (12 digits) is the same EAN-13 with a 0 in front, and scanners differ
+const barcodeKey = v => { const k = codeKey(v); return /^\d{8,14}$/.test(k) ? k.replace(/^0+/, '') : k }
+// Zoho "not deducted" reasons that are not a missing Zoho item
+const NOT_A_ZOHO_GAP = ['Already deducted by an earlier pick', 'Not on the order', 'More than ordered']
+// the counts sent to the server; a line not on the order goes whole (the
+// server can't rebuild it from the order)
+const linePayloadOf = lines => (lines || []).map(l => ({
+    key: l.key, picked: l.picked, reason: l.picked < l.qty ? l.reason : '', scans: l.scans, taps: l.taps,
+    ...(l.extra ? { extra: true, sku: l.sku, name: l.name, location: l.location } : {})
+}))
 
 // What a typed / scanned code is looked up as (user 2026-12-16):
 //   96615 (no prefix)       → SO-96615, a sales order
@@ -404,7 +425,7 @@ export default {
         doneZoho() {
             const a = this.done && this.done.source === 'inflow' && this.done.zohoAdjustment
             if (!a) return null
-            const unlinked = (a.skipped || []).filter(s => s.why !== 'Already deducted by an earlier pick').length
+            const unlinked = (a.skipped || []).filter(s => !NOT_A_ZOHO_GAP.includes(s.why)).length
             const extra = unlinked ? ' · ' + this.$tp('{n} lines not in Zoho', { n: unlinked }) : ''
             if (a.status === 'done') {
                 const units = (a.lines || []).reduce((n, l) => n + l.qty, 0)
@@ -429,12 +450,19 @@ export default {
         storeKey() {
             return 'pick-progress:' + (this.$store.getters.name || '')
         },
-        // still to pick first (shelf order), finished lines sink
+        // lines to check first (not on the order / more than ordered), then
+        // still to pick (shelf order); finished lines sink
         sortedLines() {
-            return this.lines.slice().sort((a, b) => (a.picked >= a.qty) - (b.picked >= b.qty) || a.seq - b.seq)
+            const check = l => !!(l.extra || l.picked > l.qty)
+            return this.lines.slice().sort((a, b) => check(b) - check(a) || (a.picked >= a.qty) - (b.picked >= b.qty) || a.seq - b.seq)
         },
-        orderedUnits() { return this.lines.reduce((n, l) => n + l.qty, 0) },
-        pickedUnits() { return this.lines.reduce((n, l) => n + l.picked, 0) },
+        // the order's own lines make the counts; what was picked beyond them
+        // (2026-12-17) is counted apart: more than ordered, not on the order
+        ownLines() { return this.lines.filter(l => !l.extra) },
+        extraUnits() { return this.lines.filter(l => l.extra).reduce((n, l) => n + l.picked, 0) },
+        overUnits() { return this.ownLines.reduce((n, l) => n + Math.max(0, l.picked - l.qty), 0) },
+        orderedUnits() { return this.ownLines.reduce((n, l) => n + l.qty, 0) },
+        pickedUnits() { return this.ownLines.reduce((n, l) => n + Math.min(l.picked, l.qty), 0) },
         shortUnits() { return this.lines.filter(l => l.reason).reduce((n, l) => n + (l.qty - l.picked), 0) },
         progress() { return this.orderedUnits ? Math.round(100 * this.pickedUnits / this.orderedUnits) : 0 },
         openLines() { return this.lines.filter(l => l.picked < l.qty) },
@@ -546,6 +574,8 @@ export default {
         time(d) { return d ? new Date(d).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hour12: false }) : '' },
         dateTime(d) { return d ? new Date(d).toLocaleString('en-AU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '' },
         lineState(l) {
+            // not on the order, or more than ordered: coloured like a short line
+            if (l.extra || l.picked > l.qty) return 'short'
             if (l.picked >= l.qty) return 'done'
             if (l.reason) return 'short'
             return l.picked ? 'part' : ''
@@ -579,6 +609,12 @@ export default {
         },
         hasPhoto(l) {
             return !!(l && l.image && !l.imageBad)
+        },
+        // the name is always shown in full (user 2026-12-17: a cut name left
+        // staff unsure what to pick); a long one gets a smaller font instead
+        nameSize(name) {
+            const n = (name || '').length
+            return n > 110 ? 'pk-name-xl' : n > 70 ? 'pk-name-l' : ''
         },
         closeZoom() {
             this.zoomed = null
@@ -769,7 +805,7 @@ export default {
                 const done = new Map(((carried && carried.lines) || []).map(l => [l.key, l]))
                 this.lines = (r.lines || []).map((l, i) => {
                     const p = done.get(l.key)
-                    const picked = p ? Math.min(Math.max(Number(p.picked) || 0, 0), l.qty) : 0
+                    const picked = p ? Math.max(Number(p.picked) || 0, 0) : 0 // more than ordered is kept
                     return {
                         ...l, seq: i, picked,
                         reason: p && picked < l.qty ? p.reason || '' : '',
@@ -777,6 +813,10 @@ export default {
                         taps: (p && p.tapped) || 0
                     }
                 })
+                // items not on the order that the carried pick had counted
+                for (const p of ((carried && carried.lines) || []).filter(x => x.extra && x.picked > 0)) {
+                    this.lines.push(this.extraLine({ key: p.key, sku: p.sku, name: p.name, location: p.location, picked: p.picked, scans: p.scans || [], taps: p.tapped || 0 }))
+                }
                 this.startedAt = carried ? carried.startedAt : (r.record && r.record.startedAt) || new Date().toISOString()
                 this.clientId = clientId
                 this.lastHit = ''
@@ -849,14 +889,17 @@ export default {
         },
         scanItem(code) {
             const k = codeKey(code)
-            let hits = this.lines.filter(l => l.codes.includes(k))
+            const kb = barcodeKey(k)
+            // our SKU / the customer's code, or the maker's barcode on the box
+            // (2026-12-17; exact, an EAN-13's leading 0 optional)
+            let hits = this.lines.filter(l => l.codes.includes(k) || (l.barcodes || []).some(b => barcodeKey(b) === kb))
             // a label with the plain SKU on a variant line ("16269" → "16269-INCELL")
             if (!hits.length) hits = this.lines.filter(l => l.codes.some(c => c.split('-')[0] === k))
             if (!hits.length) {
                 // an order number (SO-…, also InFlow's SO-261381(PO8021) / BS_111380)
                 if (/^(SO-?\d+.*|BS[-_]?\d+|P\d+|INV-?\d+)$/.test(k)) { this.askSwitchOrder(code); return }
-                beep(false)
-                this.say(this.$tp('Not on this order: {code}', { code }), 'err')
+                // not on the order: a line of its own, ordered 0 (user 2026-12-17)
+                this.addExtra(code)
                 return
             }
             if (new Set(hits.map(l => l.sku)).size > 1) {
@@ -864,10 +907,17 @@ export default {
                 this.say(this.$tp('{code} matches {n} items — tap + on the right line', { code, n: hits.length }), 'err')
                 return
             }
+            // a line with some still to pick first (an SKU on two lines)
             const line = hits.find(l => l.picked < l.qty) || hits[0]
-            if (line.picked >= line.qty) {
+            if (line.extra) {
+                // one more of an item not on the order
+                line.picked += 1
+                line.scans.push({ at: new Date().toISOString(), code })
+                this.lastHit = line.key
+                this.showLine(line.key)
                 beep(false)
-                this.say(this.$tp('All {n} of {sku} are already picked', { n: line.qty, sku: line.sku }), 'err')
+                this.say(this.$tp('Not on this order: {sku} · {n} scanned', { sku: line.sku, n: line.picked }), 'err')
+                this.save()
                 return
             }
             line.picked += 1
@@ -875,13 +925,97 @@ export default {
             if (line.picked >= line.qty) line.reason = ''
             this.lastHit = line.key
             this.showLine(line.key)
-            beep(true)
-            this.say(`${line.sku} · ${line.picked}/${line.qty}${line.location ? ' · ' + line.location : ''}`, 'ok')
+            this.sayCount(line)
             this.save()
+        },
+        // the count after a scan; more than ordered is allowed (user
+        // 2026-12-17) but sounds and shows as a warning
+        sayCount(line) {
+            const where = line.location ? ' · ' + line.location : ''
+            if (line.picked > line.qty) {
+                beep(false)
+                this.say(this.$tp('More than ordered: {sku} · {p}/{q}', { sku: line.sku, p: line.picked, q: line.qty }) + where, 'err')
+            } else {
+                beep(true)
+                this.say(`${line.sku} · ${line.picked}/${line.qty}${where}`, 'ok')
+            }
+        },
+        // a line for an item that is not on the order (2026-12-17): ordered 0,
+        // shown like a short line, never deducted in Zoho
+        extraLine(x) {
+            const sku = x.sku || ''
+            return {
+                key: x.key || 'x-' + codeKey(sku), extra: true, sku, name: x.name || '', location: x.location || '', bin: '', image: x.image || '',
+                barcode: x.barcode || '', qty: 0, picked: x.picked || 0, reason: '', scans: x.scans || [], taps: x.taps || 0,
+                codes: [codeKey(sku)].filter(Boolean), barcodes: x.barcodes || [], seq: this.lines.length, looking: !!x.looking
+            }
+        },
+        // A scan on no line: added at once (the count is never lost), then
+        // named from the register (exact SKU or barcode). If the register says
+        // it IS an item on the order (a line loaded before its barcode was
+        // known), the count moves to that line instead.
+        addExtra(code) {
+            const k = codeKey(code)
+            const line = this.extraLine({ key: 'x-' + k, sku: code, picked: 1, scans: [{ at: new Date().toISOString(), code }], looking: true })
+            this.lines.push(line)
+            this.lastHit = line.key
+            this.showLine(line.key)
+            beep(false)
+            this.say(this.$tp('Not on this order: {code} — added as a line', { code }), 'err')
+            const shown = this.flash.text
+            this.save()
+            lookupPickCode(code).then(r => {
+                line.looking = false
+                const it = r && r.items && r.items[0]
+                if (!it || !this.lines.includes(line)) return
+                const s = codeKey(it.sku)
+                const asBarcode = s !== k ? [k] : []
+                const owns = this.lines.filter(l => !l.extra && l.codes.includes(s))
+                const own = owns.find(l => l.picked < l.qty) || owns[0]
+                const other = this.lines.find(l => l !== line && l.extra && codeKey(l.sku) === s)
+                if (own) {
+                    // it is on the order after all: count it there (past the quantity too)
+                    this.lines.splice(this.lines.indexOf(line), 1)
+                    own.barcodes = [...(own.barcodes || []), ...asBarcode]
+                    own.picked += line.picked
+                    own.scans.push(...line.scans)
+                    if (own.picked >= own.qty) own.reason = ''
+                    this.lastHit = own.key
+                    this.showLine(own.key)
+                    if (this.flash.text === shown) this.sayCount(own)
+                } else if (other) {
+                    // the same item scanned by another code (its SKU label, then the box)
+                    other.picked += line.picked
+                    other.scans.push(...line.scans)
+                    other.barcodes = [...other.barcodes, ...asBarcode]
+                    this.lines.splice(this.lines.indexOf(line), 1)
+                    this.lastHit = other.key
+                    this.showLine(other.key)
+                } else {
+                    Object.assign(line, { sku: it.sku, name: it.name, location: it.location, image: it.image || '', barcode: asBarcode.length ? code : '', codes: [s], barcodes: asBarcode })
+                    if (this.flash.text === shown) this.say(this.$tp('Not on this order: {sku} · {name}', { sku: it.sku, name: it.name }), 'err')
+                }
+                this.save()
+            }).catch(() => { line.looking = false })
         },
         step(l, d) {
             const v = l.picked + d
-            if (v < 0 || v > l.qty) return
+            if (l.extra) {
+                // an item not on the order: any count; back to 0 takes the line away
+                if (v <= 0) {
+                    this.lines.splice(this.lines.indexOf(l), 1)
+                } else {
+                    l.picked = v
+                    if (d > 0) l.taps += 1
+                    this.lastHit = l.key
+                    this.showLine(l.key)
+                }
+                this.save()
+                this.refocus()
+                return
+            }
+            // more than ordered is allowed (2026-12-17): shown in orange
+            if (v < 0) return
             l.picked = v
             if (d > 0) l.taps += 1
             if (l.picked >= l.qty) l.reason = ''
@@ -967,8 +1101,7 @@ export default {
             if (!clientId) return
             // a progress save still on its way would undo the hold
             await Promise.resolve(this.syncing).catch(() => {})
-            const payload = (lines || []).map(l => ({ key: l.key, picked: l.picked, reason: l.picked < l.qty ? l.reason : '', scans: l.scans, taps: l.taps }))
-            await holdPick({ clientId, lines: payload }).catch(() => {})
+            await holdPick({ clientId, lines: linePayloadOf(lines) }).catch(() => {})
         },
         // this device's unfinished pick (another order is being opened): on hold
         async holdSaved() {
@@ -1013,7 +1146,7 @@ export default {
             this.syncTimer = setTimeout(() => this.syncProgress(), 2500)
         },
         linePayload() {
-            return this.lines.map(l => ({ key: l.key, picked: l.picked, reason: l.picked < l.qty ? l.reason : '', scans: l.scans, taps: l.taps }))
+            return linePayloadOf(this.lines)
         },
         // quiet: a failed progress save changes nothing for the picker
         syncProgress() {
@@ -1170,7 +1303,6 @@ $blue: #1f5fbf;
 .pk-line-top { display: flex; justify-content: space-between; align-items: center; }
 .pk-bin { font-size: 20px; font-weight: 800; letter-spacing: .02em; color: $blue; }
 .pk-qty { font-size: 22px; white-space: nowrap; }
-/* 2 lines at most, so more lines fit on a PDA screen (bin + SKU say the rest) */
 /* photo + name / SKU */
 .pk-item { display: flex; gap: 10px; align-items: center; margin-top: 4px; min-width: 0; }
 .pk-item-text { flex: 1; min-width: 0; }
@@ -1187,7 +1319,10 @@ $blue: #1f5fbf;
 .pk-zoom-box img { display: block; width: 100%; max-height: 62vh; object-fit: contain; }
 .pk-zoom-text { margin-top: 10px; line-height: 1.4; }
 .pk-zoom-text b { color: $blue; font-size: 17px; }
-.pk-name { margin-top: 4px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* the full name, never cut (2026-12-17); long names in a smaller font */
+.pk-name { margin-top: 4px; line-height: 1.35; overflow-wrap: anywhere; }
+.pk-name.pk-name-l { font-size: 13.5px; line-height: 1.3; }
+.pk-name.pk-name-xl { font-size: 12.5px; line-height: 1.25; }
 .pk-sku { font-family: Menlo, Consolas, monospace; font-size: 13px; color: #4b5563; margin-top: 2px; }
 .pk-reason { color: #b45309; font-size: 13px; font-weight: 600; margin-top: 4px; }
 .pk-actions { display: flex; gap: 8px; margin-top: 8px; }
@@ -1301,7 +1436,6 @@ $wide: 1240px;
     .pk-line .pk-qty { grid-area: qty; text-align: right; font-size: 20px; }
     .pk-line .pk-item { grid-area: item; margin-top: 0; }
     .pk-line .pk-thumb { width: 40px; height: 40px; }
-    .pk-line .pk-name { -webkit-line-clamp: 1; }
     .pk-line .pk-reason { grid-area: reason; margin-top: 2px; }
     .pk-line .pk-actions { grid-area: act; margin-top: 0; gap: 6px; }
     .pk-step { width: 44px; height: 40px; font-size: 20px; }
