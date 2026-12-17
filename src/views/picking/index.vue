@@ -235,6 +235,8 @@
                 <p :class="done.complete ? 'pk-ok' : 'pk-warn'">
                     {{ $tp('{p} of {t} picked', { p: done.totals.picked, t: done.totals.ordered }) }}<template v-if="!done.complete"> · {{ $tp('{n} short', { n: done.totals.short }) }}</template>
                 </p>
+                <!-- InFlow: the picked stock leaves Zoho too (2026-12-17) -->
+                <p v-if="doneZoho" :class="['pk-zoho', doneZoho.cls]"><i :class="doneZoho.icon" /> {{ doneZoho.text }}</p>
                 <button type="button" class="pk-btn pk-primary" @click.stop="reset">{{ $tp('Next order') }}</button>
             </main>
 
@@ -398,6 +400,20 @@ export default {
             return this.$auth.hasPermi('pick:order:pick')
         },
         // the status screen's order is open on someone else's PDA (locked)
+        // a submitted InFlow pick's Zoho stock deduction, for the done screen
+        doneZoho() {
+            const a = this.done && this.done.source === 'inflow' && this.done.zohoAdjustment
+            if (!a) return null
+            const unlinked = (a.skipped || []).filter(s => s.why !== 'Already deducted by an earlier pick').length
+            const extra = unlinked ? ' · ' + this.$tp('{n} lines not in Zoho', { n: unlinked }) : ''
+            if (a.status === 'done') {
+                const units = (a.lines || []).reduce((n, l) => n + l.qty, 0)
+                return { cls: unlinked ? 'pk-warn' : 'pk-ok', icon: 'el-icon-check', text: this.$tp('Zoho stock deducted: {n} units', { n: units }) + extra }
+            }
+            if (a.status === 'skipped') return { cls: unlinked ? 'pk-warn' : 'pk-muted', icon: 'el-icon-info', text: this.$tp('Nothing to deduct in Zoho') + extra }
+            if (a.status === 'failed') return { cls: 'pk-zoho-err', icon: 'el-icon-warning', text: this.$tp('Zoho stock NOT deducted — a supervisor can retry in Pick Records') }
+            return { cls: 'pk-warn', icon: 'el-icon-loading', text: this.$tp('Zoho stock is still being deducted — see Pick Records') }
+        },
         lockedByOther() {
             const o = this.status && this.status.open
             return !!(o && o.locked && !o.mine)
@@ -1125,6 +1141,8 @@ $blue: #1f5fbf;
 .pk-muted { color: #6b7280; font-size: 13px; }
 .pk-ok { color: #15803d; font-weight: 600; }
 .pk-warn { color: #b45309; font-weight: 600; font-size: 13px; }
+.pk-zoho { margin: 4px 16px 14px; font-size: 14px; }
+.pk-zoho-err { color: #b91c1c; font-weight: 700; }
 .pk-row { display: flex; justify-content: space-between; gap: 8px; background: #fff; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
 .pk-right { text-align: right; font-size: 13px; }
 .pk-src { font-size: 11px; border-radius: 4px; padding: 1px 6px; margin-left: 4px; background: #eef2f7; color: #374151; font-weight: 600; }

@@ -94,6 +94,11 @@ export function releasePick(id) {
   return request({ url: `/picking/records/${id}/release`, method: 'post' })
 }
 
+// retry a submitted InFlow pick's Zoho stock deduction (2026-12-17)
+export function retryPickAdjustment(id) {
+  return request({ url: `/picking/records/${id}/zoho-adjust`, method: 'post' })
+}
+
 export function getMyPicks() {
   return request({ url: '/picking/mine', method: 'get' })
 }

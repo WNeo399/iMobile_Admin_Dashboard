@@ -38,7 +38,9 @@
             </el-table-column>
             <el-table-column :label="$tp('Order')" min-width="170">
                 <template slot-scope="s">
-                    <b>{{ s.row.orderNumber }}</b>
+                    <!-- a Zoho order opens its sales order in Zoho Inventory -->
+                    <a v-if="s.row.source === 'zoho' && s.row.orderId" :href="zohoUrl('salesorders', s.row.orderId)" target="_blank" rel="noopener" class="pr-link" @click.stop><b>{{ s.row.orderNumber }}</b></a>
+                    <b v-else>{{ s.row.orderNumber }}</b>
                     <el-tag size="mini" :type="s.row.source === 'zoho' ? '' : 'info'" class="pr-src">{{ s.row.source === 'zoho' ? 'Zoho' : 'InFlow' }}</el-tag>
                 </template>
             </el-table-column>
@@ -56,6 +58,8 @@
             <el-table-column :label="$tp('Status')" width="190">
                 <template slot-scope="s">
                     <el-tag size="mini" :type="statusOf(s.row).type" :title="s.row.discardNote || ''">{{ statusOf(s.row).label }}</el-tag>
+                    <!-- InFlow: the Zoho stock deduction (2026-12-17) -->
+                    <el-tag v-if="zohoOf(s.row)" size="mini" effect="plain" :type="zohoOf(s.row).type" :title="zohoOf(s.row).title" class="pr-zoho">{{ zohoOf(s.row).label }}</el-tag>
                     <!-- an open pick locks its order: a supervisor can free it -->
                     <el-button v-if="s.row.status === 'picking' && canRelease" size="mini" type="text" icon="el-icon-unlock" class="pr-release"
                         :loading="releasing === s.row._id" @click.stop="release(s.row)">{{ $tp('Release') }}</el-button>
@@ -105,14 +109,35 @@
                         </template>
                     </el-table-column>
                 </el-table>
-                <div class="pr-muted">{{ $tp('Record only — nothing was changed in Zoho or InFlow') }}</div>
+                <!-- InFlow picks deduct the picked stock in Zoho (2026-12-17) -->
+                <div v-if="detail.source === 'inflow' && detail.status === 'submitted'" class="pr-zbox">
+                    <div class="pr-zhead">
+                        <b>{{ $tp('Zoho stock') }}:</b>
+                        <el-tag v-if="zohoOf(detail)" size="mini" :type="zohoOf(detail).type">{{ zohoOf(detail).label }}</el-tag>
+                        <span v-else class="pr-tap">{{ $tp('Not deducted (picked before 17 Dec)') }}</span>
+                        <span v-if="detail.zohoAdjustment && detail.zohoAdjustment.id" class="pr-tap">
+                            {{ $tp('Adjustment') }}
+                            <a :href="zohoUrl('inventory/adjustments', detail.zohoAdjustment.id)" target="_blank" rel="noopener" class="pr-link">{{ detail.zohoAdjustment.number || detail.zohoAdjustment.id }}</a>
+                            · {{ $tp('reason') }} Inflow Sales Order · {{ fmt(detail.zohoAdjustment.at, true) }}
+                        </span>
+                        <el-button v-if="canAdjust && canRetry(detail)" size="mini" type="primary" plain icon="el-icon-refresh" :loading="adjusting === detail._id" @click="retryAdjust(detail)">
+                            {{ $tp('Deduct in Zoho') }}
+                        </el-button>
+                    </div>
+                    <div v-if="detail.zohoAdjustment && detail.zohoAdjustment.error" class="pr-zerr">{{ detail.zohoAdjustment.error }}</div>
+                    <div v-if="detail.zohoAdjustment && (detail.zohoAdjustment.skipped || []).length" class="pr-zlines">
+                        {{ $tp('Not deducted') }}:
+                        <span v-for="(l, i) in detail.zohoAdjustment.skipped" :key="'s' + i" class="pr-zitem pr-tap">{{ l.sku || l.name }} ×{{ l.qty }} — {{ $tp(l.why) }}</span>
+                    </div>
+                </div>
+                <div v-else class="pr-muted">{{ $tp('Record only — nothing was changed in Zoho or InFlow') }}</div>
             </template>
         </el-dialog>
     </div>
 </template>
 
 <script>
-import { listPickRecords, getPickRecord, releasePick } from '@/api/picking'
+import { listPickRecords, getPickRecord, releasePick, retryPickAdjustment } from '@/api/picking'
 
 // the first day of the last n days (today counts as one), Melbourne time like
 // the records' own `day` (YYYY-MM-DD)
@@ -139,7 +164,8 @@ export default {
             loading: false,
             detail: null,
             detailOpen: false,
-            releasing: ''
+            releasing: '',
+            adjusting: ''
         }
     },
     computed: {
@@ -151,6 +177,12 @@ export default {
         },
         canRelease() {
             return this.$auth.hasPermi('pick:record:release')
+        },
+        zohoUrl() {
+            return (path, id) => `https://inventory.zoho.com/app/746138234#/${path}/${id}`
+        },
+        canAdjust() {
+            return this.$auth.hasPermi('pick:record:adjust')
         }
     },
     created() {
@@ -177,6 +209,38 @@ export default {
             if (r.status === 'discarded') return { label: this.$tp('Discarded'), type: 'info' }
             if (r.complete) return { label: this.$tp('Complete'), type: 'success' }
             return { label: this.$tp('{n} short', { n: r.totals.short }), type: 'warning' }
+        },
+        // a submitted InFlow pick's Zoho stock deduction, as a tag
+        zohoOf(r) {
+            const a = r && r.source === 'inflow' && r.status === 'submitted' && r.zohoAdjustment
+            if (!a) return null
+            const unlinked = (a.skipped || []).filter(s => s.why !== 'Already deducted by an earlier pick').length
+            if (a.status === 'done') return { type: unlinked ? 'warning' : 'success', label: this.$tp('Zoho deducted'), title: unlinked ? this.$tp('{n} lines not in Zoho', { n: unlinked }) : '' }
+            if (a.status === 'skipped') return { type: 'info', label: this.$tp('Zoho: nothing to deduct'), title: unlinked ? this.$tp('{n} lines not in Zoho', { n: unlinked }) : '' }
+            if (a.status === 'failed') return { type: 'danger', label: this.$tp('Zoho failed'), title: a.error || '' }
+            return { type: 'warning', label: this.$tp('Zoho pending'), title: '' }
+        },
+        // failed, or pending for over 10 minutes (the server checks too)
+        canRetry(r) {
+            const a = r.zohoAdjustment
+            if (!a) return false
+            return a.status === 'failed' || (a.status === 'pending' && Date.now() - new Date(a.at).getTime() > 10 * 60 * 1000)
+        },
+        retryAdjust(row) {
+            this.$confirm(this.$tp('Deduct the picked stock of {no} in Zoho now?', { no: row.orderNumber }), this.$tp('Deduct in Zoho'), { type: 'warning' })
+                .then(async() => {
+                    this.adjusting = row._id
+                    try {
+                        const r = await retryPickAdjustment(row._id)
+                        this.detail = r.record
+                        const a = r.record.zohoAdjustment || {}
+                        if (a.status === 'done') this.$message.success(this.$tp('Zoho stock deducted for {no}', { no: row.orderNumber }))
+                        else this.$message.error(a.error || this.$tp('Zoho stock not deducted'))
+                        this.load()
+                    } finally {
+                        this.adjusting = ''
+                    }
+                }).catch(() => {})
         },
         // seconds: submitted = start → submit; picking = start → its last saved
         // scan; time on hold left out (2026-12-17)
@@ -250,4 +314,12 @@ export default {
 .pr-tap { color: #909399; }
 .pr-muted { margin-top: 8px; font-size: 12px; color: #909399; }
 .pr-release { margin-left: 6px; padding: 0; }
+.pr-zoho { margin-left: 4px; }
+.pr-zbox { margin-top: 10px; padding: 8px 10px; border: 1px solid #ebeef5; border-radius: 4px; font-size: 13px; line-height: 1.7; }
+.pr-zhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.pr-zerr { color: #f56c6c; }
+.pr-zlines { color: #606266; }
+.pr-zitem { display: inline-block; margin-right: 12px; }
+.pr-link { color: #1890ff; }
+.pr-link:hover { text-decoration: underline; }
 </style>
