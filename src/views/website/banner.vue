@@ -136,8 +136,8 @@
                         </div>
                     </div>
                     <div class="wb-hint">
-                        PNG, JPEG or WebP, up to 15 MB each — saved as optimised WebP. The carousel takes its height
-                        from the first banner, so keep the same shape for every banner of a device; a different shape is cropped to fit.
+                        PNG, JPEG or WebP, up to 15 MB each — saved as optimised WebP. The carousel always has the
+                        standard shape for each device; an image of a different shape is cropped to fit.
                     </div>
                 </el-form-item>
             </el-form>
@@ -248,16 +248,16 @@ import { listBanners, createBanner, updateBanner, saveBannerOrder, deleteBanner,
 import { listWidgetOrigins } from '@/api/system/widgetOrigin'
 import { hasPermission } from '@/utils/permission'
 
-// suggest = the team's design templates (网页海报 电脑 / 平板 / 手机, user
-// ask 2026-09-29). Tablet and mobile are exported at 2× / 3× — at 1× they
-// are too few pixels for those screens; minWidth flags an upload below that.
+// The STANDARD image size per device comes from the server
+// (settings.standard: 1920 × 720 / 850 × 450 / 420 × 380 — the "Aftermarket
+// Screen Notice" sizes, user 2026-11-18; the team's 网页海报 templates). The
+// carousel always takes that shape. sharper = the export that looks crisper
+// on tablet / phone screens (a hint, not a warning).
 const DEVICES = [
-    { key: 'desktop', label: 'Desktop', icon: 'el-icon-monitor', frame: 1280, minWidth: 1600,
-        suggest: 'Template 1920 × 720 — keep text off the top and bottom 60 px' },
-    { key: 'tablet', label: 'Tablet', icon: 'el-icon-mobile', frame: 820, minWidth: 1200,
-        suggest: 'Template 850 × 450, exported at 2× (1700 × 900)' },
-    { key: 'mobile', label: 'Mobile', icon: 'el-icon-mobile-phone', frame: 390, minWidth: 800,
-        suggest: 'Template 420 × 380, exported at 3× (1260 × 1140)' }
+    { key: 'desktop', label: 'Desktop', icon: 'el-icon-monitor', frame: 1280,
+        tip: 'keep text off the top and bottom 60 px' },
+    { key: 'tablet', label: 'Tablet', icon: 'el-icon-mobile', frame: 820, sharper: 2 },
+    { key: 'mobile', label: 'Mobile', icon: 'el-icon-mobile-phone', frame: 390, sharper: 3 }
 ]
 // Preview screens. "Large screen" is a wide monitor — where the max
 // height / width settings show.
@@ -315,7 +315,7 @@ export default {
             loading: false,
             rows: [],
             // Display settings as saved (the widget gets the same) + the form.
-            settings: { maxHeight: null, maxWidth: null },
+            settings: { maxHeight: null, maxWidth: null, standard: null },
             displayVisible: false,
             displayForm: { maxHeight: undefined, maxWidth: undefined },
             displaySaving: false,
@@ -346,13 +346,13 @@ export default {
         liveRows() {
             return this.rows.filter(b => this.isLive(b))
         },
-        // The carousel's shape per device = the first banner it shows (the
-        // first active one when none is showing now).
+        // The carousel's shape per device = the standard size (2026-11-18;
+        // it used to be the first banner's, so it moved with the order).
         reference() {
-            const first = this.liveRows[0] || this.rows.find(b => b.active)
+            const std = this.settings.standard || {}
             const out = {}
             DEVICES.forEach(d => {
-                out[d.key] = first && first.images ? first.images[d.key] : null
+                out[d.key] = std[d.key] || null
             })
             return out
         },
@@ -362,7 +362,7 @@ export default {
             const f = PREVIEW_FRAMES.find(x => x.key === this.previewDevice)
             return { width: f.width, height: this.carouselHeight(f.width, this.settings) }
         },
-        // What the form's numbers do to the first banner on a 1920 px screen.
+        // What the form's numbers do to a standard banner on a 1920 px screen.
         displayExample() {
             const first = this.reference.desktop
             if (!first) return ''
@@ -373,9 +373,9 @@ export default {
             const h = this.carouselHeight(1920, lim)
             const side = lim.maxWidth && lim.maxWidth < 1920 ? `, ${Math.round((1920 - lim.maxWidth) / 2)} px margin each side` : ''
             if (h < natural) {
-                return `Your first banner on a 1920 px screen: ${h} px tall instead of ${natural} px — ${Math.round((natural - h) / 2)} px trimmed at the top and at the bottom${side}.`
+                return `A standard banner on a 1920 px screen: ${h} px tall instead of ${natural} px — ${Math.round((natural - h) / 2)} px trimmed at the top and at the bottom${side}.`
             }
-            return `Your first banner on a 1920 px screen: ${h} px tall${side}.`
+            return `A standard banner on a 1920 px screen: ${h} px tall${side}.`
         },
         snippet() {
             const base = backendOrigin()
@@ -411,7 +411,13 @@ export default {
                 const r = await listBanners()
                 this.rows = (r.rows || []).map(b => ({ ...b, __busy: false }))
                 this.nowTick = Date.now()
-                if (r.settings) this.settings = { maxHeight: r.settings.maxHeight || null, maxWidth: r.settings.maxWidth || null }
+                if (r.settings) {
+                    this.settings = {
+                        maxHeight: r.settings.maxHeight || null,
+                        maxWidth: r.settings.maxWidth || null,
+                        standard: r.settings.standard || null
+                    }
+                }
             } catch (e) {
                 this.$message.error(this.msg(e, 'Failed to load the banners'))
             } finally {
@@ -466,8 +472,8 @@ export default {
         shapeWarning(b, device) {
             const ref = this.reference[device]
             const img = b.images && b.images[device]
-            if (!b.active || !ref || ref === img || !this.shapeOff(img, ref)) return ''
-            return `A different shape from the first banner (${this.dims(ref)}) — it is cropped to fit`
+            if (!b.active || !ref || !this.shapeOff(img, ref)) return ''
+            return `Not the standard ${this.dims(ref)} shape — it is cropped to fit`
         },
         async onDragEnd(e) {
             if (e.oldIndex === e.newIndex) return
@@ -593,27 +599,28 @@ export default {
         dimsOf(device) {
             return this.dims(this.imageOf(device))
         },
-        // The other banners' image for the device — a new one should match its shape.
-        refFor(device) {
-            const ref = this.liveRows.find(b => b._id !== this.form.id) ||
-                this.rows.find(b => b.active && b._id !== this.form.id)
-            return ref && ref.images ? ref.images[device] : null
-        },
+        // The standard size, and how to look sharper on tablet / phone.
         suggestion(device) {
-            return DEVICES.find(d => d.key === device).suggest
+            const d = DEVICES.find(x => x.key === device)
+            const std = this.reference[device]
+            if (!std) return ''
+            const extra = d.sharper
+                ? ` — a ${d.sharper}× export (${std.width * d.sharper} × ${std.height * d.sharper}) is sharper`
+                : d.tip ? ` — ${d.tip}` : ''
+            return `Standard ${this.dims(std)}${extra}`
         },
-        // Picked at 1× (e.g. the 420 × 380 template as is): soft on the screen.
+        // Narrower than the standard size: stretched, so soft on the screen.
         lowResWarning(device) {
             const img = this.imageOf(device)
-            const d = DEVICES.find(x => x.key === device)
-            if (!img || !img.width || img.width >= d.minWidth) return ''
-            return `Only ${img.width} px wide — looks soft on ${d.label.toLowerCase()} screens; export the template at ${device === 'mobile' ? '3×' : '2×'}`
+            const std = this.reference[device]
+            if (!img || !img.width || !std || img.width >= std.width) return ''
+            return `Smaller than the standard ${this.dims(std)} — looks soft`
         },
         formShapeWarning(device) {
-            const ref = this.refFor(device)
+            const std = this.reference[device]
             const img = this.imageOf(device)
-            if (!ref || !img || !this.shapeOff(img, ref)) return ''
-            return `Others are ${this.dims(ref)} — this one gets cropped`
+            if (!std || !img || !this.shapeOff(img, std)) return ''
+            return `Not the standard ${this.dims(std)} shape — this one gets cropped`
         },
         async save() {
             const f = this.form
@@ -662,7 +669,7 @@ export default {
         },
 
         // Height of the carousel on a screen this wide, as the widget works
-        // it out (first active banner's image for the device it picks).
+        // it out (the standard shape of the device it picks).
         carouselHeight(screenW, lim) {
             const w = lim.maxWidth ? Math.min(screenW, lim.maxWidth) : screenW
             const r = ratioOf(this.reference[deviceForWidth(w)]) || 0.4
@@ -685,7 +692,7 @@ export default {
                     maxHeight: this.displayForm.maxHeight || null,
                     maxWidth: this.displayForm.maxWidth || null
                 })
-                this.settings = r.settings || this.settings
+                this.settings = r.settings ? { standard: this.settings.standard, ...r.settings } : this.settings
                 this.displayVisible = false
                 this.$message.success('Saved — the website shows it within a minute')
             } catch (e) {
