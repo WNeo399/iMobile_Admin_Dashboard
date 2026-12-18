@@ -19,6 +19,10 @@ export function getInflowOrder(id) {
 export function updateInflowInvoiceNumber(id, invoiceNumber) {
   return request({ url: `/inflow/salesorders/${id}/invoice-number`, method: 'put', data: { invoiceNumber } })
 }
+// Line prices of an unpaid order (2026-12-18): { lines: [{ index, sku, unitPrice }], includeTax }
+export function updateInflowOrderPrices(id, data) {
+  return request({ url: `/inflow/salesorders/${id}/prices`, method: 'put', data })
+}
 // The vendor's / customer's details on generated invoices (orders without an
 // InFlow PDF), saved on their records. { vendor: { address, email, phone, abn },
 // customer: { billingAddress, shippingAddress, contact, phone, paymentTerms } }

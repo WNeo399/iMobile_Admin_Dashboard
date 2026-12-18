@@ -141,7 +141,11 @@
                         </el-descriptions-item>
                     </el-descriptions>
 
-                    <div class="io-sub">Line items <span v-if="detail.lineItems && detail.lineItems.length" class="io-count">({{ detail.lineItems.length }})</span></div>
+                    <div class="io-sub">Line items <span v-if="detail.lineItems && detail.lineItems.length" class="io-count">({{ detail.lineItems.length }})</span>
+                        <!-- an unpaid order's line prices can be changed (2026-12-18) -->
+                        <el-button v-if="canEditPrices" v-hasPermi="['inflow:order:create']" type="text" size="mini"
+                            icon="el-icon-edit" class="io-price-btn" @click="openPriceEdit">Edit prices</el-button>
+                    </div>
                     <el-table :data="pagedLineItems" size="mini" border>
                         <el-table-column label="Item" min-width="260">
                             <template slot-scope="s">
@@ -202,6 +206,49 @@
                 <!-- no InFlow PDF (hand-entered order): one is drawn from the order -->
                 <el-button v-if="detail" size="small" icon="el-icon-document" :loading="pdfBuilding" @click="openPdf(detail)">View Invoice</el-button>
                 <el-button size="small" @click="detailVisible = false">Close</el-button>
+            </span>
+        </el-dialog>
+
+        <!-- Edit prices: the line prices of an unpaid order (2026-12-18).
+             Enter moves to the next price; changed lines are amber. -->
+        <el-dialog :title="'Edit prices — ' + (detail ? detail.invoiceNumber : '')" :visible.sync="priceVisible"
+            width="860px" top="6vh" append-to-body :close-on-click-modal="false">
+            <div v-if="detail">
+                <el-alert v-if="detail.invoicePdfUrl" type="warning" :closable="false" show-icon class="io-price-alert"
+                    title="This order came from InFlow. Its InFlow invoice PDF keeps the old prices, and if InFlow sends the order again, its own prices come back — change them in InFlow too." />
+                <el-table :data="priceRows" size="mini" border :max-height="440" :row-class-name="priceRowClass">
+                    <el-table-column label="#" width="44" align="center"><template slot-scope="s">{{ s.row.index + 1 }}</template></el-table-column>
+                    <el-table-column label="Item" min-width="280">
+                        <template slot-scope="s">
+                            <div class="io-li-desc">{{ s.row.description }}</div>
+                            <div v-if="s.row.sku" class="io-li-sku">SKU: {{ s.row.sku }}</div>
+                        </template>
+                    </el-table-column>
+                    <el-table-column label="Qty" width="64" align="right" prop="quantity" />
+                    <el-table-column label="Unit price" width="150" align="right">
+                        <template slot-scope="s">
+                            <el-input v-model="s.row.price" size="mini" class="io-price-input" :class="{ 'io-price-bad': priceBad(s.row) }"
+                                @focus="$event.target.select()" @keyup.enter.native="priceNext(s.$index)">
+                                <template slot="prepend">$</template>
+                            </el-input>
+                            <div v-if="priceChangedRow(s.row)" class="io-price-was">was {{ money(s.row.from) }}</div>
+                        </template>
+                    </el-table-column>
+                    <el-table-column label="Subtotal" width="120" align="right"><template slot-scope="s">{{ money(priceSub(s.row)) }}</template></el-table-column>
+                </el-table>
+                <div class="io-price-foot">
+                    <el-checkbox v-model="priceIncludeTax">Include GST (10%)</el-checkbox>
+                    <div class="io-price-sum">
+                        <span>Subtotal {{ money(detail.subtotal) }} → <b>{{ money(priceSubtotal) }}</b></span>
+                        <span>GST {{ money(detail.tax) }} → <b>{{ money(priceTax) }}</b></span>
+                        <span>Total {{ money(detail.totalAmount) }} → <b>{{ money(priceTotal) }}</b></span>
+                    </div>
+                </div>
+            </div>
+            <span slot="footer">
+                <span class="io-count io-price-note">{{ priceChangedCount }} line{{ priceChangedCount === 1 ? '' : 's' }} changed</span>
+                <el-button size="small" @click="priceVisible = false">Cancel</el-button>
+                <el-button size="small" type="primary" :loading="priceSaving" :disabled="!priceCanSave" @click="savePrices">Save prices</el-button>
             </span>
         </el-dialog>
 
@@ -588,7 +635,7 @@
 </template>
 
 <script>
-import { getInflowOrders, getInflowOrder, createInflowOrder, recordInflowPayment, deleteInflowPayment, getInflowFilters, getInflowOrderCredits, getInflowOrderDispatch, resolveInflowSkuMap, createInflowDispatchUpload, updateInflowInvoiceNumber, updateInflowInvoiceDetails } from '@/api/inflow'
+import { getInflowOrders, getInflowOrder, createInflowOrder, recordInflowPayment, deleteInflowPayment, getInflowFilters, getInflowOrderCredits, getInflowOrderDispatch, resolveInflowSkuMap, createInflowDispatchUpload, updateInflowInvoiceNumber, updateInflowInvoiceDetails, updateInflowOrderPrices } from '@/api/inflow'
 import invoicePdfMixin from './invoicePdfMixin'
 import { searchProducts } from '@/api/zoho/products/product'
 
@@ -609,6 +656,8 @@ export default {
                 dateFrom: '', dateTo: '', sort: 'invoiceDate', order: 'desc'
             },
             detailVisible: false, detail: null, detailLoading: false, invRenaming: false,
+            // Edit prices dialog (unpaid orders, 2026-12-18)
+            priceVisible: false, priceSaving: false, priceRows: [], priceIncludeTax: true,
             liPage: 1, liPageSize: 10,
             payVisible: false, payOrder: null, paying: false,
             payForm: { amount: null, date: this.today(), note: '' },
@@ -653,6 +702,32 @@ export default {
         },
         creditRemaining() {
             return this.creditOrder ? this.round2((Number(this.creditOrder.balance) || 0) - this.creditsTotal) : 0
+        },
+        // Prices can change while nothing is paid: no payment or credit
+        // recorded, not a credit note (the backend checks the same)
+        canEditPrices() {
+            const o = this.detail
+            return !!o && o.status === 'unpaid' && !(o.payments || []).length && !(Number(o.totalAmount) < 0)
+        },
+        priceChangedCount() {
+            return this.priceRows.filter(r => this.priceChangedRow(r)).length
+        },
+        // the order subtotal moves by the changed lines' difference, as the
+        // backend does (an order-level discount from InFlow stays)
+        priceSubtotal() {
+            const o = this.detail
+            if (!o) return 0
+            return this.round2((Number(o.subtotal) || 0) + this.priceRows.reduce((s, r) => s + (this.priceSub(r) - r.subFrom), 0))
+        },
+        priceTax() {
+            return this.priceIncludeTax ? this.round2(this.priceSubtotal * 0.1) : 0
+        },
+        priceTotal() {
+            return this.round2(this.priceSubtotal + this.priceTax)
+        },
+        priceCanSave() {
+            if (!this.detail || this.priceRows.some(r => this.priceBad(r))) return false
+            return this.priceChangedCount > 0 || this.priceTax !== this.round2(this.detail.tax)
         },
         pagedLineItems() {
             const items = (this.detail && this.detail.lineItems) || []
@@ -795,6 +870,70 @@ export default {
                 this.$message.error(this.msg(e, 'Failed to update the invoice number'))
             } finally {
                 this.invRenaming = false
+            }
+        },
+        // ── Edit prices (unpaid orders, 2026-12-18) ──
+        openPriceEdit() {
+            const o = this.detail
+            if (!o || !this.canEditPrices) return
+            this.priceRows = (o.lineItems || []).map((li, index) => ({
+                index,
+                sku: li.sku || '',
+                description: li.description || '',
+                quantity: Number(li.quantity) || 0,
+                from: this.round2(li.unitPrice || 0),
+                subFrom: this.round2(li.subTotal || 0),
+                price: String(this.round2(li.unitPrice || 0))
+            }))
+            // GST as the order has it; an order with nothing priced yet starts
+            // with GST on, like New Order
+            this.priceIncludeTax = Number(o.tax) !== 0 || !Number(o.subtotal)
+            this.priceVisible = true
+            this.$nextTick(() => this.priceFocus(0))
+        },
+        priceNum(r) {
+            const s = String(r.price == null ? '' : r.price).trim()
+            return s === '' ? NaN : Number(s)
+        },
+        priceBad(r) {
+            const n = this.priceNum(r)
+            return !Number.isFinite(n) || n < 0 || n > 1000000
+        },
+        priceChangedRow(r) {
+            return !this.priceBad(r) && this.round2(this.priceNum(r)) !== r.from
+        },
+        // an unchanged line keeps its own subtotal (a discount on it stays)
+        priceSub(r) {
+            return this.priceChangedRow(r) ? this.round2(r.quantity * this.round2(this.priceNum(r))) : r.subFrom
+        },
+        priceRowClass({ row }) {
+            return this.priceBad(row) ? 'io-price-row-bad' : this.priceChangedRow(row) ? 'io-price-row-changed' : ''
+        },
+        priceFocus(i) {
+            const el = document.querySelectorAll('.io-price-input input')[i]
+            if (el) el.focus()
+        },
+        // Enter: the next line's price
+        priceNext(i) {
+            this.priceFocus(i + 1)
+        },
+        async savePrices() {
+            const o = this.detail
+            if (!o || !this.priceCanSave || this.priceSaving) return
+            const lines = this.priceRows.filter(r => this.priceChangedRow(r))
+                .map(r => ({ index: r.index, sku: r.sku, unitPrice: this.round2(this.priceNum(r)) }))
+            this.priceSaving = true
+            try {
+                const r = await updateInflowOrderPrices(o._id, { lines, includeTax: this.priceIncludeTax })
+                if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                this.$message.success(r.changed ? `Prices saved — total ${this.money(r.totalAmount)}` : 'Nothing changed')
+                this.priceVisible = false
+                this.openDetail(o)
+                this.load()
+            } catch (e) {
+                this.$message.error(this.msg(e, 'Failed to save the prices'))
+            } finally {
+                this.priceSaving = false
             }
         },
         // (openPdf comes from invoicePdfMixin) the order with its lines + parties
@@ -1318,6 +1457,16 @@ export default {
 .io-pdf-open { margin-right: 12px; }
 .io-del { color: #F56C6C; }
 .io-inv-edit { padding: 2px; margin-left: 8px; }
+.io-price-btn { float: right; padding: 0; font-weight: normal; }
+.io-price-alert { margin-bottom: 10px; }
+.io-price-was { font-size: 11px; color: #909399; text-decoration: line-through; margin-top: 2px; }
+.io-price-bad ::v-deep .el-input__inner { border-color: #F56C6C; }
+::v-deep .io-price-row-changed > td { background: #fdf6ec !important; }
+::v-deep .io-price-row-bad > td { background: #fef0f0 !important; }
+.io-price-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; flex-wrap: wrap; gap: 8px; }
+.io-price-sum { display: flex; gap: 18px; font-size: 13px; color: #606266; }
+.io-price-sum b { color: #303133; }
+.io-price-note { margin-right: 12px; font-size: 12px; }
 .io-more-btn { padding: 0 4px; }
 .io-disp-tag { cursor: pointer; }
 .io-disp-create { padding: 2px 0; }
