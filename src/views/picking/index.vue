@@ -39,6 +39,10 @@
             </div>
             <form v-if="screen !== 'done'" :class="['pk-scan', { 'pk-wide': screen === 'pick', 'pk-under-source': screen !== 'pick' }]" @submit.prevent="onScan">
                 <label class="pk-field">
+                    <!-- InFlow (user 2026-12-21): every order number starts with SO-, so
+                         the box shows it and only the number is typed; hidden once the
+                         box starts with a letter (SO- typed / scanned in full, BS_…) -->
+                    <span v-if="soPrefix" class="pk-prefix">SO-</span>
                     <input ref="scan" v-model="scanText" :inputmode="keyboard ? 'text' : 'none'" autocomplete="off" autocapitalize="characters"
                         spellcheck="false" :placeholder="screen === 'pick' ? $tp('Scan an item') : source === 'inflow' ? $tp('InFlow order number') : $tp('SO, INV or P number')"
                         :title="screen === 'pick' ? $tp('Scan an item') : $tp('Scan or type the order number')">
@@ -345,6 +349,16 @@ const inflowNumbers = c => {
     if (m[1].length < 6) out.push('SO-' + m[1].padStart(6, '0'))
     return out
 }
+// An InFlow code as looked up (user 2026-12-21: all InFlow orders start with
+// SO-, the box shows it): 261372 → SO-261372; SO-261372 / SO261372 / a
+// doubled SO-SO-261372 → one SO-; 261381(PO8021) → SO-261381(PO8021); a
+// number with another prefix (BS_111380) → as typed. "SO-" alone → nothing.
+const inflowCode = v => {
+    const c = codeKey(v)
+    const m = c.match(/^(?:SO-*)+(.*)$/)
+    if (!m) return /^[A-Z]/.test(c) ? c : c ? 'SO-' + c : ''
+    return m[1] ? 'SO-' + m[1] : ''
+}
 const KEYBOARD_KEY = 'pick-keyboard'
 const SOURCE_KEY = 'pick-source' // the Zoho / InFlow switch on this PDA
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
@@ -476,7 +490,13 @@ export default {
         },
         // something to look up
         hasCode() {
-            return this.screen === 'pick' ? !!this.scanText.trim() : !!orderCode(this.scanText)
+            if (this.screen === 'pick') return !!this.scanText.trim()
+            return !!(this.source === 'inflow' ? inflowCode(this.scanText) : orderCode(this.scanText))
+        },
+        // the fixed SO- in the box: InFlow, finding an order, nothing typed yet
+        // or a number (a letter typed = the picker writes the prefix)
+        soPrefix() {
+            return this.source === 'inflow' && this.screen !== 'pick' && this.screen !== 'done' && !/^\s*[A-Za-z]/.test(this.scanText)
         }
     },
     watch: {
@@ -633,9 +653,9 @@ export default {
                 this.scanText = ''
                 if (code) this.scanItem(code)
             } else {
-                // Zoho: the prefix rules (no prefix = SO-, INV-, P); InFlow: as
-                // typed — the server knows its SO-003894 / BS_111380 numbers
-                const code = this.source === 'inflow' ? codeKey(raw) : orderCode(raw)
+                // Zoho: the prefix rules (no prefix = SO-, INV-, P); InFlow: one
+                // SO- in front (inflowCode) — the server knows its exact numbers
+                const code = this.source === 'inflow' ? inflowCode(raw) : orderCode(raw)
                 this.scanText = ''
                 if (code) this.find(code)
             }
@@ -870,7 +890,7 @@ export default {
         // another order scanned while picking: put this one on hold and open it
         askSwitchOrder(raw) {
             const no = this.order && this.order.number
-            const code = this.source === 'inflow' ? codeKey(raw) : orderCode(raw)
+            const code = this.source === 'inflow' ? inflowCode(raw) : orderCode(raw)
             beep(false)
             this.$confirm(this.$tp('Put {no} on hold and open {code}?', { no, code }), this.$tp('Another order'),
                 { confirmButtonText: this.$tp('Put on hold'), cancelButtonText: this.$tp('Keep picking'), type: 'warning', customClass: 'pk-msgbox' })
@@ -1244,6 +1264,7 @@ $blue: #1f5fbf;
     flex: 1; min-width: 0; height: 100%; border: 0; padding: 0; background: transparent;
     font-size: 18px; font-weight: 600; outline: none; text-transform: uppercase;
 }
+.pk-prefix { flex: none; font-size: 18px; font-weight: 600; color: #6b7280; margin-right: 1px; user-select: none; }
 .pk-scan input::placeholder { text-transform: none; font-weight: 400; font-size: 16px; color: #9ca3af; }
 .pk-kb, .pk-go { flex: none; height: 48px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; font-size: 16px; }
 .pk-kb { width: 48px; font-size: 18px; }
