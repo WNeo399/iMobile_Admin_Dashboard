@@ -153,7 +153,7 @@
         </div>
 
         <!-- ── 海运 or 空运 first (user ask 2026-10-16): a batch takes only its
-             own kind of line — 海运 the 海运 lines, 空运 every other one. ── -->
+             own kind of line — 海运 the 海运 lines (+ Special Orders, 2026-12-22), 空运 every other one. ── -->
         <el-dialog :visible.sync="freightVisible" :width="phone ? '92%' : '420px'" append-to-body top="20vh" custom-class="spb-dlg spb-freight-dlg"
             @closed="!createVisible && clearQuery()">
             <div slot="title" class="spb-dlg-head"><i class="el-icon-truck" /> {{ $tp('Create Batch') }}</div>
@@ -167,7 +167,7 @@
                 <div class="spb-freight-opt sea" @click="chooseFreight('sea')">
                     <i class="el-icon-ship" />
                     <b>{{ $tp('Sea Freight') }}</b>
-                    <span>{{ $tp('Sea — the Sea Freight lines only') }}</span>
+                    <span>{{ $tp('Sea — the Sea Freight lines and Special Orders') }}</span>
                 </div>
             </div>
         </el-dialog>
@@ -334,7 +334,7 @@
                  from the open Special Order lines, or typed in here as new lines.
                  They have no Zoho item: on the PO every one goes under the shared
                  Special Order item with its own description, price and quantity. ── -->
-            <div v-if="!isSea" class="spb-special">
+            <div class="spb-special"><!-- on a 海运 batch too (user ask 2026-12-22) -->
                 <div class="spb-special-head">
                     <b><i class="el-icon-star-off" /> {{ $tp('Special Order') }}</b>
                     <span class="spb-dim">{{ $tp('{n} line(s)', { n: createForm.special.length }) }}</span>
@@ -425,8 +425,8 @@
                                 <span v-if="l.itemId">SKU {{ l.sku || '—' }}<span v-if="l.category"> · {{ catLabel(l.category) }}</span> · <span class="spb-okt">{{ unmatchedLabel(l) }}</span></span>
                                 <span v-else class="spb-warn"><template v-if="l.sku">{{ $tp('Scanned {sku}', { sku: l.sku }) }} · </template>{{ $tp('Not in Zoho') }}</span>
                                 <el-button type="text" size="mini" icon="el-icon-search" class="spb-slrow-act" @click="openProductPick(l)">{{ $tp('Choose product') }}</el-button>
-                                <!-- a SKU Zoho does not know can become a Special Order instead (空运 only) -->
-                                <el-button v-if="!l.itemId && !isSea" type="text" size="mini" icon="el-icon-star-off" class="spb-slrow-act" @click="toSpecial(l)">{{ $tp('Special Order') }}</el-button>
+                                <!-- a SKU Zoho does not know can become a Special Order instead (either kind of batch since 2026-12-22) -->
+                                <el-button v-if="!l.itemId" type="text" size="mini" icon="el-icon-star-off" class="spb-slrow-act" @click="toSpecial(l)">{{ $tp('Special Order') }}</el-button>
                             </div>
                         </div>
                         <el-select v-model="l.supplier" size="small" filterable allow-create default-first-option :placeholder="$tp('Supplier')" class="spb-slrow-sup">

@@ -1953,6 +1953,7 @@ export default {
     'Sea Freight': '海运',
     'Air — every line except Sea Freight': '空运——除海运外的所有采购行',
     'Sea — the Sea Freight lines only': '海运——只含海运采购行',
+    'Sea — the Sea Freight lines and Special Orders': '海运——海运采购行和特殊订单',
     "{sku} is waiting on a {other} line ({no}) — it can't go on this {kind} batch": '{sku} 在{other}采购行（{no}）上等待——不能放进这个{kind}批次',
     'Cost price': '成本价',
     'Required': '必填',
