@@ -38,8 +38,9 @@
             </el-table-column>
             <el-table-column :label="$tp('Order')" min-width="170">
                 <template slot-scope="s">
-                    <!-- a Zoho order opens its sales order in Zoho Inventory -->
-                    <a v-if="s.row.source === 'zoho' && s.row.orderId" :href="zohoUrl('salesorders', s.row.orderId)" target="_blank" rel="noopener" class="pr-link" @click.stop><b>{{ s.row.orderNumber }}</b></a>
+                    <!-- a Zoho order opens its sales order in Zoho Inventory — or its
+                         invoice, for an invoice picked as itself ("inv-<id>", 2026-12-22) -->
+                    <a v-if="s.row.source === 'zoho' && s.row.orderId" :href="zohoOrderUrl(s.row.orderId)" target="_blank" rel="noopener" class="pr-link" @click.stop><b>{{ s.row.orderNumber }}</b></a>
                     <b v-else>{{ s.row.orderNumber }}</b>
                     <el-tag size="mini" :type="s.row.source === 'zoho' ? '' : 'info'" class="pr-src">{{ s.row.source === 'zoho' ? 'Zoho' : 'InFlow' }}</el-tag>
                 </template>
@@ -187,6 +188,9 @@ export default {
         },
         zohoUrl() {
             return (path, id) => `https://inventory.zoho.com/app/746138234#/${path}/${id}`
+        },
+        zohoOrderUrl() {
+            return id => /^inv-/.test(id) ? this.zohoUrl('invoices', id.slice(4)) : this.zohoUrl('salesorders', id)
         },
         canAdjust() {
             return this.$auth.hasPermi('pick:record:adjust')
