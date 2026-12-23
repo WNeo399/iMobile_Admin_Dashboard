@@ -182,6 +182,17 @@ export function newProductCatalog(fresh) {
 export function newProductCatalogItems(params) {
   return request({ url: `${BASE}/new-products/catalog/items`, method: 'get', params })
 }
+// Rename a model (2026-12-23): the Compatible Model on its parts in Zoho —
+// what it changes ({ brand, model, to }), the start, and the running job
+export function renameModelPreview(params) {
+  return request({ url: `${BASE}/new-products/catalog/rename`, method: 'get', params })
+}
+export function startModelRename(data) {
+  return request({ url: `${BASE}/new-products/catalog/rename`, method: 'post', data })
+}
+export function getModelRename(id) {
+  return request({ url: `${BASE}/new-products/catalog/rename/${id}`, method: 'get' })
+}
 // A New Product line on the Purchase Order page → a Zoho item: the dialog's
 // pick lists (?brand= adds that brand's series and models), and the create
 // (FormData: fields, JSON lists, photo order + new photos)

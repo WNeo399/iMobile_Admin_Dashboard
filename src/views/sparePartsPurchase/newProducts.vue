@@ -20,6 +20,9 @@
         Side groups (user 2026-12-23): the 9000X-N SKUs, Sub Classification
         "阿姨", are never under a model — All brands has an "阿姨" tile
         (?group=ayi) that lists them like a model's parts.
+        Rename (user 2026-12-23): beside a model's title — the new name goes
+        on every part listing it in Zoho (the Compatible Model), a job on the
+        server, its progress shown here.
     -->
     <div class="spn-page">
         <div class="lw-card">
@@ -163,7 +166,9 @@
                         <brand-icon v-else :brand="catModel.brand" :size="28" class="lw-mhead-icon" />
                         <div class="lw-mhead-text">
                             <div class="lw-mtitle">{{ sideGroup ? sideGroup.name : catModel.name }}
-                                <span class="lw-count">{{ itemsLoading ? '' : $tp('{n} item(s)', { n: items.length }) }}</span></div>
+                                <span class="lw-count">{{ itemsLoading ? '' : $tp('{n} item(s)', { n: items.length }) }}</span>
+                                <el-button v-if="canCreate && catModel && !sideGroup" type="text" size="mini" icon="el-icon-edit" class="lw-rename"
+                                    :title="$tp('Rename this model on its parts in Zoho')" @click="openRename">{{ $tp('Rename') }}</el-button></div>
                             <div v-if="modelSub" class="lw-msub" :title="modelSub">{{ modelSub }}</div>
                         </div>
                     </div>
@@ -249,6 +254,63 @@
                     <div><el-button size="small" @click="go({ brand: sel.brand, series: sel.series })">{{ $tp('Back to {name}', { name: sel.series ? seriesLabel(sel.series) : sel.brand }) }}</el-button></div></div>
             </div>
         </div>
+
+        <!-- ── Rename a model: the Compatible Model on its parts in Zoho ── -->
+        <el-dialog :visible.sync="renameVisible" :width="createNarrow ? '96%' : '680px'" append-to-body top="8vh" :close-on-click-modal="false" @closed="onRenameClosed">
+            <div slot="title" class="spn-dlg-head"><i class="el-icon-edit" /> {{ $tp('Rename model') }}</div>
+            <!-- a rename started (or one already running): its progress -->
+            <template v-if="renameJob">
+                <div class="rn-line"><b>{{ renameJob.from }}</b> → <b>{{ renameJob.to }}</b> <span class="lw-dim">· {{ renameJob.brand }}</span></div>
+                <el-progress :percentage="renamePct" :status="renameJob.status === 'running' ? undefined : renameJob.failed || renameJob.status === 'stopped' ? 'warning' : 'success'" />
+                <div class="rn-counts">
+                    {{ $tp('{n} of {total} renamed', { n: renameJob.done, total: renameJob.total }) }}
+                    <span v-if="renameJob.skipped"> · {{ $tp('{n} part(s) skipped', { n: renameJob.skipped }) }}</span>
+                    <span v-if="renameJob.failed" class="rn-bad"> · {{ $tp('{n} part(s) failed', { n: renameJob.failed }) }}</span>
+                </div>
+                <div v-if="renameJob.status === 'running'" class="lw-dim">{{ $tp('One part at a time, to stay inside the Zoho limit the shop also uses — you can close this, it keeps going') }}</div>
+                <div v-else-if="renameJob.status === 'stopped'" class="rn-bad">{{ $tp('It stopped before the end (the server restarted) — rename it again to finish the rest') }}</div>
+                <div v-if="renameProblems.length" class="rn-list">
+                    <div v-for="(p, i) in renameProblems" :key="i" class="rn-row">
+                        <span class="rn-sku">{{ p.sku }}</span><span class="rn-name">{{ p.name }}</span>
+                        <span :class="['rn-why', { 'rn-bad': p.state === 'failed' }]">{{ $tp(p.why) }}</span>
+                    </div>
+                </div>
+            </template>
+            <!-- the new name and what it changes -->
+            <template v-else>
+                <div class="rn-line"><span class="lw-dim">{{ renameFrom.brand }} ·</span> <b>{{ renameFrom.model }}</b></div>
+                <el-input ref="renameInput" v-model="renameTo" size="small" maxlength="80" :placeholder="$tp('New name')" @input="onRenameInput" @keydown.enter.native="renameReady && startRename()" />
+                <div v-if="renamePreview && renamePreview.error" class="rn-bad rn-gap">{{ $tp(renamePreview.error) }}</div>
+                <div v-loading="renameLoading && !renamePreview" class="rn-what">
+                    <template v-if="renamePreview">
+                        <div class="rn-gap">{{ $tp('The Compatible Model changes on {n} part(s) in Zoho — item names stay as they are', { n: renamePreview.total }) }}</div>
+                        <div v-if="renamePreview.merge" class="rn-warn"><i class="el-icon-warning-outline" />
+                            {{ $tp('{name} is already a model ({n} parts) — the two become one', { name: renamePreview.merge.name, n: renamePreview.merge.parts }) }}</div>
+                        <div v-if="renamePreview.te || renamePreview.inactive" class="lw-dim">{{ $tp('Left as they are: {te} SQT (TE) and {inactive} inactive item(s)', { te: renamePreview.te, inactive: renamePreview.inactive }) }}</div>
+                        <div v-if="renamePreview.listing.length || renamePreview.drafts" class="lw-dim">{{ $tp('The Listing record of the model and {n} open draft(s) follow', { n: renamePreview.drafts }) }}</div>
+                        <div v-if="renamePreview.total > renamePreview.max" class="rn-bad">{{ $tp('More than {n} parts — too many at once', { n: renamePreview.max }) }}</div>
+                        <div v-if="renamePreview.items.length" class="rn-list">
+                            <div v-for="it in renamePreview.items" :key="it.itemId" class="rn-row">
+                                <span class="rn-sku">{{ it.sku }}</span><span class="rn-name">{{ it.name }}</span>
+                                <span v-if="it.group" class="lw-tag">{{ groupNamed(it.group) ? groupNamed(it.group).name : it.group }}</span>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+            </template>
+            <div slot="footer" class="spn-cfoot">
+                <span class="spn-cfoot-sum" />
+                <template v-if="renameJob">
+                    <el-button size="small" @click="renameVisible = false">{{ $tp('Close') }}</el-button>
+                    <el-button v-if="renameJob.status !== 'running'" type="primary" size="small" @click="openRenamed">{{ $tp('Open {name}', { name: renameJob.to }) }}</el-button>
+                </template>
+                <template v-else>
+                    <el-button size="small" @click="renameVisible = false">{{ $tp('Cancel') }}</el-button>
+                    <el-button type="primary" size="small" icon="el-icon-edit" :disabled="!renameReady" :loading="renameStarting" @click="startRename">
+                        {{ $tp('Rename {n} part(s) in Zoho', { n: renamePreview ? renamePreview.total : 0 }) }}</el-button>
+                </template>
+            </div>
+        </el-dialog>
 
         <!-- ── Create one Zoho item ──────────────────────────────────── -->
         <el-dialog :visible.sync="createVisible" width="min(1040px, 96vw)" top="3vh" append-to-body
@@ -595,7 +657,7 @@ import VariantRows from './components/VariantRows'
 import FormCard from './components/FormCard'
 import LineIcon from './components/LineIcon'
 import { hasPermission } from '@/utils/permission'
-import { listNewProducts, searchNewProducts, newProductCatalog, newProductCatalogItems, addNewProductModel, updateNewProductModel, newProductModelOptions, nextNewProductSku, newProductCategories, createNewProductItem, saveNewProductDraft, updateNewProductDraft, getNewProductDraft, deleteNewProductDraft } from '@/api/sparePartsPurchase'
+import { listNewProducts, searchNewProducts, newProductCatalog, newProductCatalogItems, renameModelPreview, startModelRename, getModelRename, addNewProductModel, updateNewProductModel, newProductModelOptions, nextNewProductSku, newProductCategories, createNewProductItem, saveNewProductDraft, updateNewProductDraft, getNewProductDraft, deleteNewProductDraft } from '@/api/sparePartsPurchase'
 import { createCategory } from '@/api/website'
 import {
     zohoLink, formulaPricesFor, priceFamilyOf, CATEGORY_PROPS, categoryIndex, pickableCategories as pickableOf, categoryTreeOf, categoryPathIn, categoryFilter,
@@ -731,6 +793,15 @@ export default {
             // the product dialog (components/ProductEditDialog.vue): which item
             editVisible: false,
             editFromSearch: false, // Edit opened from a search result: the part may not fit the open model
+            // Rename model: the model, the new name, what it changes, the job
+            renameVisible: false,
+            renameFrom: { brand: '', model: '' },
+            renameTo: '',
+            renamePreview: null,
+            renameLoading: false,
+            renameSeq: 0,
+            renameStarting: false,
+            renameJob: null,
             editItemId: '',
             // the name following the Compatible Models (the create dialog)
             nameFollow: { create: blankFollow() }
@@ -783,6 +854,23 @@ export default {
             if (this.sel.type !== 'model') return null
             const id = `${this.sel.brand}|${this.sel.model}`.toLowerCase()
             return this.catModels.find(m => m.id === id) || null
+        },
+        // Rename model: the new name as sent, whether it can start, the progress
+        renameName() {
+            return String(this.renameTo || '').replace(/\s+/g, ' ').trim()
+        },
+        renameReady() {
+            const p = this.renamePreview
+            return !!p && !this.renameLoading && !this.renameJob && p.to === this.renameTo && !p.error && !!this.renameName &&
+                this.renameName !== this.renameFrom.model && p.total <= p.max && (p.total > 0 || p.listing.length > 0)
+        },
+        renamePct() {
+            const j = this.renameJob
+            if (!j || !j.total) return j && j.status !== 'running' ? 100 : 0
+            return Math.min(100, Math.round(((j.done + j.failed + j.skipped) / j.total) * 100))
+        },
+        renameProblems() {
+            return this.renameJob ? this.renameJob.items.filter(i => i.state === 'failed' || i.state === 'skipped') : []
         },
         // the open side group (?group=)
         sideGroup() {
@@ -1095,6 +1183,8 @@ export default {
     },
     beforeDestroy() {
         clearTimeout(this.searchTimer)
+        clearTimeout(this.renameTimer)
+        clearTimeout(this.renamePoll)
     },
     methods: {
         zohoLink,
@@ -1143,6 +1233,100 @@ export default {
         },
         groupNamed(key) {
             return this.sideGroups.find(g => g.key === key) || null
+        },
+        // ── Rename model (2026-12-23): the Compatible Model on its parts in Zoho ──
+        openRename() {
+            const m = this.catModel
+            if (!m) return
+            this.renameFrom = { brand: m.brand, model: m.name }
+            this.renameTo = m.name
+            this.renamePreview = null
+            this.renameJob = null
+            this.renameVisible = true
+            this.loadRenamePreview()
+            this.$nextTick(() => this.$refs.renameInput && this.$refs.renameInput.focus())
+        },
+        onRenameInput() {
+            clearTimeout(this.renameTimer)
+            this.renameTimer = setTimeout(() => this.loadRenamePreview(), 400)
+        },
+        async loadRenamePreview() {
+            const seq = ++this.renameSeq
+            const to = this.renameTo
+            this.renameLoading = true
+            try {
+                const r = await renameModelPreview({ brand: this.renameFrom.brand, model: this.renameFrom.model, to })
+                if (seq !== this.renameSeq) return
+                if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                this.renamePreview = { ...r, to }
+                // one at a time: a rename already running is shown instead
+                if (r.running && !this.renameJob) { this.renameJob = r.running; this.pollRename() }
+            } catch (e) {
+                if (seq === this.renameSeq) this.$message.error(this.msg(e, this.$tp('Failed to load the parts')))
+            } finally {
+                if (seq === this.renameSeq) this.renameLoading = false
+            }
+        },
+        async startRename() {
+            if (!this.renameReady) return
+            const { brand, model } = this.renameFrom
+            const to = this.renameName
+            try {
+                await this.$confirm(this.$tp('Change the Compatible Model from {from} to {to} on {n} part(s) in Zoho?', { from: model, to, n: this.renamePreview.total }),
+                    this.$tp('Rename model'), { type: 'warning', confirmButtonText: this.$tp('Rename'), cancelButtonText: this.$tp('Cancel') })
+            } catch (e) { return }
+            this.renameStarting = true
+            try {
+                const r = await startModelRename({ brand, model, to })
+                if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                this.renameJob = r.job
+                this.pollRename()
+            } catch (e) {
+                this.$message.error(this.msg(e, this.$tp('The rename did not start')))
+                this.loadRenamePreview()
+            } finally {
+                this.renameStarting = false
+            }
+        },
+        // the job's progress every 2 s while it runs (also with the dialog closed)
+        pollRename() {
+            clearTimeout(this.renamePoll)
+            const job = this.renameJob
+            if (!job || job.status !== 'running') return
+            this.renamePoll = setTimeout(async () => {
+                try {
+                    const r = await getModelRename(job.id)
+                    if (r && r.job && this.renameJob && this.renameJob.id === r.job.id) {
+                        this.renameJob = r.job
+                        if (r.job.status !== 'running') { this.renameFinished(r.job); return }
+                    }
+                } catch (e) { /* tried again on the next tick */ }
+                this.pollRename()
+            }, 2000)
+        },
+        async renameFinished(job) {
+            const msg = this.$tp('{from} renamed to {to}: {n} part(s)', { from: job.from, to: job.to, n: job.done })
+            this.$message({ type: job.failed || job.status !== 'done' ? 'warning' : 'success', message: msg })
+            await this.load(true)
+            // on the old name: go to the new one
+            if (!this.renameVisible && this.sel.type === 'model' && this.sel.model.toLowerCase() === job.from.toLowerCase()) this.goRenamed(job)
+        },
+        openRenamed() {
+            const job = this.renameJob
+            this.renameVisible = false
+            if (job) this.goRenamed(job)
+        },
+        goRenamed(job) {
+            const m = this.catModels.find(x => x.brand.toLowerCase() === job.brand.toLowerCase() && x.name.toLowerCase() === job.to.toLowerCase())
+            if (m) this.openRow(m)
+            else this.go({ brand: job.brand })
+        },
+        onRenameClosed() {
+            clearTimeout(this.renameTimer)
+            if (!this.renameJob || this.renameJob.status !== 'running') {
+                clearTimeout(this.renamePoll)
+                this.renameJob = null
+            }
         },
         // ── where you are (2026-12-23: the address, not a tree) ────
         // ?brand=&series=&model= (Device Brand, series, Compatible Model) → sel; a new model loads its items
@@ -2219,6 +2403,20 @@ export default {
 .lw-mhead-text { flex: 1 1 260px; min-width: 0; }
 .lw-mtitle { font-size: 18px; font-weight: 700; line-height: 1.3; color: #1f2937; }
 .lw-count { margin-left: 8px; font-size: 12px; font-weight: 400; color: #909399; }
+.lw-rename { margin-left: 8px; padding: 0; font-weight: 400; vertical-align: 2px; }
+/* the Rename model dialog */
+.rn-line { margin-bottom: 10px; font-size: 14px; color: #303133; }
+.rn-gap { margin-top: 10px; }
+.rn-what { min-height: 60px; font-size: 13px; color: #303133; > div + div { margin-top: 4px; } }
+.rn-warn { color: #e6a23c; }
+.rn-bad { color: #f56c6c; }
+.rn-counts { margin: 8px 0 4px; font-size: 13px; }
+.rn-list { margin-top: 10px; max-height: 300px; overflow: auto; border: 1px solid #ebeef5; border-radius: 8px; }
+.rn-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; font-size: 12px; border-top: 1px solid #f2f3f5;
+    &:first-child { border-top: 0; } }
+.rn-sku { flex: 0 0 auto; min-width: 64px; color: #606266; font-variant-numeric: tabular-nums; }
+.rn-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #303133; }
+.rn-why { flex: 0 0 auto; color: #909399; }
 .lw-msub { font-size: 12px; color: #909399; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lw-cards { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); min-height: 80px; }
 .lw-pcard { display: flex; flex-direction: column; overflow: hidden; padding: 0; border: 1px solid #e5e7eb; border-radius: 12px; background: #fff;
