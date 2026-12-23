@@ -19,7 +19,7 @@
                 <div class="pd-head-title">{{ $tp(title) }}
                     <el-tag v-if="editItem && editItem.status && editItem.status !== 'active'" size="mini" type="info">{{ editItem.status }}</el-tag></div>
                 <div v-if="editItem" class="pd-head-sub">
-                    <b>{{ $tp('SKU {sku}', { sku: editItem.sku || '—' }) }}</b>
+                    <b>{{ $tp('SKU {sku}', { sku: shownSku || '—' }) }}</b>
                     <span class="pd-meta">{{ $tp('Device Brand') }}: <b>{{ editItem.deviceBrand || '—' }}</b></span>
                     <span v-if="editItem.deviceSeries" class="pd-meta">{{ $tp('Device Series') }}: <b>{{ editItem.deviceSeries }}</b></span>
                 </div>
@@ -33,11 +33,16 @@
                 <div class="spn-cf-main">
                     <form-card icon="book" :title="$tp('Basic Information')" :sub="$tp('Core product details and classification.')">
                     <el-form-item>
-                        <span slot="label">{{ $tp('Item name') }} <span class="spn-req">*</span></span>
+                        <span slot="label">{{ hasVariants ? $tp('Product name') : $tp('Item name') }} <span class="spn-req">*</span></span>
                         <el-input v-model="editForm.name" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" resize="none"
                             maxlength="200" show-word-limit class="spn-name" @keydown.native.enter.prevent />
-                        <div class="pd-help">{{ $tp('Product name as it will appear in inventory (max 200 characters).') }}</div>
+                        <!-- a product with variants (2026-12-22): the PRODUCT's name — each
+                             variant takes it with its own ending (-Black / [Black]) -->
+                        <div v-if="hasVariants" class="pd-help">{{ $tp('The product name — each of its {n} variants takes it with its own ending, like {example}', { n: editItem.variants.items.length, example: variantNameExample }) }}</div>
+                        <div v-else class="pd-help">{{ $tp('Product name as it will appear in inventory (max 200 characters).') }}</div>
                     </el-form-item>
+                    <div v-if="misnamedVariants.length" class="spn-price-warn"><i class="el-icon-warning-outline" />
+                        {{ $tp('{skus}: named differently from the product — saving renames them to match', { skus: misnamedVariants.map(v => v.sku).join(', ') }) }}</div>
                     <!-- the models in the name follow the Compatible Models (2026-10-20) -->
                     <div v-if="nameFollow.note === 'updated'" class="spn-follow"><i class="el-icon-refresh" />
                         {{ $tp('The models in the name follow the Compatible Models below.') }}
@@ -68,7 +73,7 @@
                             <span slot="label">{{ $tp('SKU') }}
                                 <el-tooltip :content="$tp('Not changed here — it is on the labels and barcodes.')" placement="top">
                                     <i class="el-icon-info spn-help" /></el-tooltip></span>
-                            <el-input :value="editItem.sku" disabled />
+                            <el-input :value="shownSku" disabled />
                         </el-form-item>
                         <el-form-item class="spn-col" :label="$tp('Quality')">
                             <el-select v-model="editForm.quality" clearable filterable :allow-create="!editQualityListed" default-first-option
@@ -309,9 +314,14 @@ export default {
             return ((this.ctx.brands || []).find(b => b.deviceBrand && b.deviceBrand.toLowerCase() === dev) || {}).value ||
                 (this.model ? this.model.brand : this.ctx.brand || '')
         },
-        // the brand's models on Listing (their Compatible Model), and the ones the item lists
+        // the brand's models on Listing (their Compatible Model) — with the
+        // page's brands-and-models list (ctx.catalogModels, iMobile Listing since
+        // 2026-12-23) every model the item's Device Brand has — and the ones the item lists
         editModelOptions() {
-            const list = [...new Set((this.ctx.rows || []).filter(r => r.brand === this.editBrand).map(r => r.compatibleModel).filter(Boolean))]
+            const own = (this.ctx.rows || []).filter(r => r.brand === this.editBrand).map(r => r.compatibleModel)
+            const cat = this.ctx.catalogModels ? this.ctx.catalogModels(String((this.editItem && this.editItem.deviceBrand) || '')) : []
+            const seen = new Set()
+            const list = own.concat(cat).filter(m => m && !seen.has(fitKey(m)) && seen.add(fitKey(m)))
                 .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
             const have = new Set(list.map(fitKey))
             return [...this.editForm.compatibleModels.filter(m => !have.has(fitKey(m))), ...list]
@@ -341,7 +351,11 @@ export default {
             const o = this.editOrig
             const out = {}
             const name = String(f.name || '').replace(/\s+/g, ' ').trim()
-            if (name !== o.name) out.name = name
+            // a product with variants: its name, for all of them — also sent to
+            // bring a variant named differently back in line
+            if (this.hasVariants) {
+                if (name !== o.name || this.misnamedVariants.length) out.productName = name
+            } else if (name !== o.name) out.name = name
             if ((f.quality || '') !== o.quality) out.quality = f.quality || ''
             if (f.classification !== o.classification) out.classification = f.classification
             const sub = String(f.subClassification || '').trim()
@@ -381,6 +395,25 @@ export default {
         hasVariants() {
             const v = this.editItem && this.editItem.variants
             return !!(v && v.attribute)
+        },
+        // the SKU shown: a variant's product SKU (22683, not 22683-Black)
+        shownSku() {
+            if (!this.editItem) return ''
+            return (this.hasVariants && this.editItem.variants.baseSku) || this.editItem.sku
+        },
+        // variants whose name is not the product name + their ending
+        misnamedVariants() {
+            return (this.hasVariants && this.editItem.variants.misnamed) || []
+        },
+        // the help text: this item as it will be named
+        variantNameExample() {
+            const v = this.editItem && this.editItem.variants
+            if (!v) return ''
+            const me = v.items.find(i => i.itemId === this.editItem.itemId) || v.items[0] || {}
+            const opt = String(me.variant || '')
+            const name = String(me.name || '')
+            const ending = name.endsWith(' [' + opt + ']') ? ' [' + opt + ']' : '-' + opt
+            return String(this.editForm.name || '').replace(/\s+/g, ' ').trim() + ending
         },
         // the rows that become new items — a single product's first row is this item
         addedRows() {
@@ -484,8 +517,10 @@ export default {
                 if (!this.context) this.ownContext = ctx || blankContext()
                 const x = r.item
                 this.editServerCanPrice = !!r.canPrice
+                // a variant shows its PRODUCT's name (2026-12-22): saved for every variant
+                const ofProduct = !!(x.variants && x.variants.attribute)
                 const form = {
-                    name: x.name || '',
+                    name: (ofProduct ? x.variants.productName : x.name) || '',
                     quality: x.quality || '',
                     classification: x.classification || '',
                     subClassification: x.subClassification || '',
@@ -678,6 +713,7 @@ export default {
             if (!this.editItem || this.editSaving || !this.editChangeCount) return
             const fields = this.editFieldChanges
             if (fields.name !== undefined && fields.name.length < 5) return this.$message.warning(this.$tp('Item name is too short'))
+            if (fields.productName !== undefined && fields.productName.length < 5) return this.$message.warning(this.$tp('Item name is too short'))
             if (fields.compatibleModels && !fields.compatibleModels.length) {
                 try {
                     await this.$confirm(this.$tp('Save with no models? The part will not show for any model on this page.'), this.$tp('Compatible Models'),
@@ -685,7 +721,7 @@ export default {
                 } catch (e) { return }
             }
             const itemId = this.editItem.itemId
-            const sku = this.editItem.sku
+            const sku = this.shownSku
             const prices = this.editPriceChanges
             const photos = this.editPhotosChanged ? this.editPhotos.slice() : null
             const done = []
@@ -699,6 +735,10 @@ export default {
                         done.push(this.$tp('details'))
                         // the item is renamed; the store product's own name can still fail
                         if (r.store && r.store.error) failed.push(this.$tp('store product name: {error}', { error: r.store.error }))
+                        // a product with variants: the product, then each variant (2026-12-22)
+                        if (r.product && r.product.product && r.product.product.error) failed.push(this.$tp('product name: {error}', { error: r.product.product.error }))
+                        const notRenamed = ((r.product && r.product.items) || []).filter(i => i.error)
+                        if (notRenamed.length) failed.push(this.$tp('{skus} not renamed: {error}', { skus: notRenamed.map(i => i.sku).join(', '), error: notRenamed[0].error }))
                     } catch (e) {
                         // nothing else is sent: the dialog stays open to fix it
                         this.$message.error(this.msg(e, this.$tp('Zoho did not update the item')))

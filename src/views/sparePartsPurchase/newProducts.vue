@@ -1,42 +1,36 @@
 <template>
     <!--
-        Spare Parts Purchase → New Products (user ask 2026-10-06; laid out like
-        Browse Items 2026-10-07): the device models we want parts for, in a
-        Brand › Series › Model tree. A model shows its items grouped by
-        classification, with the parts every model of the brand needs first
-        (Motorola: Screen, Battery, Charging Port) and a warning when one of
-        them is missing — which is then created in Zoho from here. A brand
-        shows its series and a series its models, as tiles to pick from (user
-        2026-10-07: no list).
+        iMobile Listing (/listing/new-products). Laid out like the Listing
+        Widget since 2026-12-23 (user: "use the style of the listing widget …
+        with the ability to Add model and product as the old listing page"):
+        All brands › a brand's series chips and model tiles › a model's part
+        cards with classification chips; a search box for parts, SKUs and
+        models. Where you are is in the address (?brand=&series=&model=), so
+        Back and a reload keep it.
+        Since 2026-12-23 (user: "show all available brand, models like the
+        listing widget, remove the missing warning … add a add product button
+        as well when is not under a specific model") the brands and models are
+        the register's — every Device Brand › Series › Compatible Model its
+        parts carry (GET /new-products/catalog) — with this page's own models
+        (Add model) attached by name. Nothing is flagged as missing; Add
+        product makes any product, under a model or not (then the brand, the
+        models and the store category are picked in the dialog).
+        Add product sits in the head on every level (on a model it is that
+        model's); the model header has no Edit model / Hide (user 2026-12-23).
+        Side groups (user 2026-12-23): the 9000X-N SKUs, Sub Classification
+        "阿姨", are never under a model — All brands has an "阿姨" tile
+        (?group=ayi) that lists them like a model's parts.
     -->
     <div class="spn-page">
-        <tree-panel ref="treeRef" :tree-data="tree" :title="$tp('Device Model')" title-icon-class="el-icon-mobile-phone"
-            node-key="id" :show-search="true" :search-placeholder="$tp('Find a model, code or series')" storage-key="new-products-tree-width"
-            :default-expanded-keys="expandedKeys" :default-width="260" :accordion="true" :filter-method="treeFilter" @node-click="onNode">
-            <template #node="{ data }">
-                <span :class="['spn-node', 'is-' + data.type]">
-                    <brand-icon v-if="data.type === 'brand'" :brand="data.brand" :label="data.label" :size="16" class="spn-node-icon" />
-                    <span class="spn-node-label" :title="data.title || data.label">{{ data.label }}</span>
-                    <template v-if="data.type === 'model'">
-                        <i v-if="data.drafts" class="el-icon-edit-outline spn-node-draft" :title="$tp('{n} draft(s)', { n: data.drafts })" />
-                        <i v-if="data.missing" class="el-icon-warning spn-node-warn" :title="data.missingText" />
-                        <i v-else class="el-icon-success spn-node-ok" :title="$tp('Complete')" />
-                    </template>
-                    <span v-else class="spn-node-count">
-                        <em v-if="data.missing" class="spn-node-miss" :title="$tp('{n} model(s) missing a needed part', { n: data.missing })"><i class="el-icon-warning" />{{ data.missing }}</em>
-                        {{ data.count }}
-                    </span>
-                </span>
-            </template>
-        </tree-panel>
-
-        <div class="spn-main">
-            <!-- where you are -->
-            <div class="spn-head">
-                <brand-icon v-if="sel.brand" :brand="sel.brand" :size="22" class="spn-head-icon" />
-                <div class="spn-head-text">
-                    <div class="spn-title">{{ headTitle }}<span class="spn-count">{{ headCount }}</span></div>
-                    <div class="spn-sub" :title="headSub">{{ headSub }}</div>
+        <div class="lw-card">
+            <!-- the title, the search, the page's own buttons -->
+            <div class="lw-head">
+                <h2 class="lw-title">{{ $tt('Listing') }}</h2>
+                <div :class="['lw-search', { has: q }]">
+                    <i class="el-icon-search lw-search-ico" />
+                    <input ref="search" v-model="q" type="search" autocomplete="off" :placeholder="$tp('Search part, SKU or model')"
+                        :aria-label="$tp('Search part, SKU or model')" @input="onSearchInput" @keydown.esc="clearSearch">
+                    <button v-if="q" type="button" class="lw-search-clear" :title="$tp('Clear')" @click="clearSearch"><i class="el-icon-close" /></button>
                 </div>
                 <!-- every open draft (not in Zoho yet) -->
                 <el-popover v-if="canCreate && drafts.length" v-model="draftsOpen" placement="bottom-end" width="460" trigger="click" popper-class="spn-drafts-pop">
@@ -53,139 +47,206 @@
                     </div>
                     <el-button slot="reference" size="small" icon="el-icon-edit-outline">{{ $tp('Drafts') }} <b class="spn-dl-n">{{ drafts.length }}</b></el-button>
                 </el-popover>
-                <template v-if="model && canCreate">
-                    <!-- any product beyond the needed parts (a lens, a SIM tray, a tool …) -->
-                    <el-button type="primary" plain size="small" icon="el-icon-plus" :title="$tp('Create any other product for this model in Zoho')" @click="openCreateOther(model)">{{ $tp('Add product') }}</el-button>
-                    <el-button size="small" icon="el-icon-edit" @click="openModel(model)">{{ $tp('Edit model') }}</el-button>
-                    <el-button size="small" icon="el-icon-close" :title="$tp('Hide this model')" @click="hideModel(model)">{{ $tp('Hide') }}</el-button>
-                </template>
+                <!-- any product: on a model for that model, elsewhere the brand (and series) you are in, models picked in the dialog -->
+                <el-button v-if="canCreate" type="primary" plain size="small" icon="el-icon-plus"
+                    :title="catModel ? $tp('Create any other product for this model in Zoho') : $tp('Create a product in Zoho for any brand and models')"
+                    @click="createFor()">{{ $tp('Add product') }}</el-button>
                 <el-button v-if="canCreate" type="primary" size="small" icon="el-icon-plus" @click="openModel()">{{ $tp('Add model') }}</el-button>
                 <el-button size="small" icon="el-icon-refresh" :loading="loading || itemsLoading" :title="$tp('Refresh')" @click="refresh" />
             </div>
 
-            <div ref="body" class="spn-body">
-                <!-- ── a model: its items by classification ─────────────── -->
-                <template v-if="model">
-                    <div v-if="model.note" class="spn-note"><i class="el-icon-info" /> {{ model.note }}</div>
-                    <!-- the model's store category: every item created for it goes there -->
-                    <div :class="['spn-catline', { 'is-unlinked': !model.categoryId }]">
-                        <i class="el-icon-collection-tag" />
-                        <span class="spn-catline-label">{{ $tp('Store category') }}:</span>
-                        <span v-if="model.categoryId" class="spn-cat-path" :title="categoryPathOf(model)">{{ categoryPathOf(model) }}</span>
-                        <span v-else class="spn-catline-none">{{ $tp('Not linked yet — items can be created once it is') }}</span>
-                        <el-button v-if="canCreate" type="text" size="mini" :icon="model.categoryId ? 'el-icon-edit' : 'el-icon-link'" @click="openLink(model)">
-                            {{ model.categoryId ? $tp('Change') : $tp('Link a category') }}</el-button>
+            <!-- where you are -->
+            <nav class="lw-crumbs" :aria-label="$tp('Where you are')">
+                <template v-for="(c, i) in crumbs">
+                    <span v-if="i" :key="'s' + i" class="lw-sep">›</span>
+                    <span v-if="i === crumbs.length - 1" :key="'c' + i" class="lw-here">{{ c.label }}</span>
+                    <button v-else :key="'c' + i" type="button" @click="go(c.to)">{{ c.label }}</button>
+                </template>
+            </nav>
+
+            <div v-loading="loading && !catalog.length" class="lw-body">
+                <!-- ── the search: models on the page, parts from the register ── -->
+                <template v-if="searching">
+                    <div v-if="searchModels.length || (!searchLoading && !searchItems.length)" class="lw-section">{{ $tp('Models') }} <span class="lw-count">{{ searchModels.length }}</span></div>
+                    <div v-if="searchModels.length" class="lw-grid lw-models">
+                        <button v-for="m in searchModels.slice(0, 12)" :key="m.id" type="button" class="lw-model" @click="openRow(m)">
+                            <span class="lw-model-brand">{{ m.brand }} · {{ seriesLabel(m.series) }}</span>
+                            <span class="n">{{ m.name }}</span>
+                            <span v-if="m.codes" class="c">{{ m.codes }}</span>
+                            <span class="lw-model-foot"><span class="lw-dim">{{ $tp('{n} part(s)', { n: m.parts }) }}</span></span>
+                        </button>
                     </div>
-                    <el-alert v-if="modelMissing.length" type="warning" show-icon :closable="false" class="spn-alert"
-                        :title="$tp('Missing: {parts}', { parts: modelMissing.map(p => $tp(p.label)).join(', ') })"
-                        :description="$tp('Every {brand} model needs a {parts}.', { brand: model.brand, parts: neededText(model.brand) })" />
-                    <!-- masonry (user 2026-10-20): each part's card into the shortest column -->
-                    <div v-loading="itemsLoading" class="spn-groups">
-                      <div v-for="(col, ci) in groupColumns" :key="ci" class="spn-mcol">
-                        <section v-for="g in col" :key="g.key" :class="['spn-group', { 'is-required': g.required, 'is-missing': g.required && !g.items.length }]">
-                            <div class="spn-group-head">
-                                <span class="spn-group-title">{{ $tp(g.label) }}</span>
-                                <span class="spn-group-count">{{ g.items.length }}</span>
-                                <span v-if="g.required" :class="['spn-req', g.items.length ? 'ok' : 'miss']">
-                                    <i :class="g.items.length ? 'el-icon-success' : 'el-icon-warning'" /> {{ g.items.length ? $tp('Needed') : $tp('Missing') }}
-                                </span>
-                                <span class="spn-spacer" />
-                                <!-- always there for a needed part (another quality, a colour …);
-                                     red while the model has none -->
-                                <el-button v-if="g.required && canCreate" :type="g.items.length ? 'primary' : 'danger'" :plain="!!g.items.length"
-                                    size="mini" icon="el-icon-plus" @click="openCreate(model, g.part)">{{ $tp('Create') }}</el-button>
-                                <!-- another of this classification (picked in the dialog, can be changed) -->
-                                <el-button v-else-if="canCreate && classificationValues.includes(g.classification)" plain size="mini" icon="el-icon-plus"
-                                    @click="openCreateOther(model, g.classification)">{{ $tp('Create') }}</el-button>
+                    <div v-else-if="!searchLoading && !searchItems.length" class="lw-msg is-small">{{ $tp('No models found') }}</div>
+
+                    <div class="lw-section">{{ $tp('Parts') }} <span class="lw-count">{{ searchLoading ? '' : searchItems.length + (searchMore ? '+' : '') }}</span></div>
+                    <div v-loading="searchLoading" class="lw-grid lw-cards">
+                        <div v-for="it in searchItems" :key="it.itemId" :class="['lw-pcard', { 'is-click': canCreate, 'is-archived': it.archived }]"
+                            :tabindex="canCreate ? 0 : -1" @click="canCreate && openEdit(it)" @keydown.enter="canCreate && openEdit(it)">
+                            <div class="lw-pic">
+                                <img v-if="it.imageUrl" v-zoho-img="it.itemId" :src="it.imageUrl" alt="" loading="lazy">
+                                <i v-else class="el-icon-picture-outline" />
                             </div>
-                            <div v-if="!g.items.length && !partDrafts(g).length" class="spn-none">{{ $tp('No {part} for this model yet', { part: $tp(g.label) }) }}</div>
-                            <!-- drafts for this part — not in Zoho yet -->
-                            <div v-for="d in partDrafts(g)" :key="d._id" class="spn-item spn-draft" @click="openDraft(d)">
-                                <div class="spn-thumb">
-                                    <img v-if="d.thumb" :src="d.thumb" alt="" loading="lazy">
-                                    <i v-else class="el-icon-edit-outline" />
+                            <div class="lw-info">
+                                <div class="lw-name">{{ it.name }}</div>
+                                <!-- its models on the page: a click opens one -->
+                                <div v-if="it.group && groupNamed(it.group)" class="lw-fitlinks">
+                                    <button type="button" @click.stop="go({ group: it.group })">{{ groupNamed(it.group).name }}</button>
                                 </div>
-                                <div class="spn-item-main">
-                                    <div class="spn-item-name" :title="d.name">{{ d.name || $tp('(no name yet)') }}</div>
-                                    <div class="spn-item-meta">
-                                        <span class="spn-draft-tag">{{ $tp('Draft') }}</span>
-                                        <span class="spn-dim">{{ draftWhen(d) }}</span>
-                                    </div>
+                                <div v-else-if="modelsOfItem(it).length" class="lw-fitlinks">
+                                    <button v-for="m in modelsOfItem(it).slice(0, 3)" :key="m.id" type="button" @click.stop="openRow(m)">{{ m.name }}</button>
+                                    <span v-if="modelsOfItem(it).length > 3" class="lw-dim">+{{ modelsOfItem(it).length - 3 }}</span>
                                 </div>
-                                <el-button v-if="canCreate" type="text" size="mini" icon="el-icon-edit" @click.stop="openDraft(d)">{{ $tp('Edit') }}</el-button>
-                                <el-button v-if="canCreate" type="text" size="mini" icon="el-icon-delete" class="spn-dl-del" :title="$tp('Delete draft')" @click.stop="deleteDraft(d)" />
+                                <div class="lw-meta">
+                                    <a class="lw-sku" :href="zohoLink(it.itemId)" target="_blank" rel="noopener" :title="$tp('Open in Zoho')" @click.stop>{{ $tp('SKU {sku}', { sku: it.sku || '—' }) }}</a>
+                                    <span v-if="it.quality" class="lw-tag">{{ it.quality }}</span>
+                                    <span v-if="it.archived" class="lw-tag is-arch">{{ $tp('archived') }}</span>
+                                    <span v-if="canCreate" class="lw-view">{{ $tp('Edit') }} ›</span>
+                                </div>
                             </div>
-                            <div v-for="it in g.items" :key="it.itemId" class="spn-item">
-                                <div class="spn-thumb">
-                                    <img v-if="it.imageUrl" v-zoho-img="it.itemId" :src="it.imageUrl" alt="" loading="lazy">
-                                    <i v-else class="el-icon-picture-outline" />
-                                </div>
-                                <div class="spn-item-main">
-                                    <div class="spn-item-name" :title="it.name">{{ it.name }}</div>
-                                    <div class="spn-item-meta">
-                                        <a class="spn-link" :href="zohoLink(it.itemId)" target="_blank" rel="noopener" :title="$tp('Open in Zoho')">{{ it.sku || '—' }}</a>
-                                        <span v-if="!g.required && it.subClassification" class="spn-type">{{ it.subClassification }}</span>
-                                        <el-tag v-if="it.quality" size="mini" type="info" effect="plain">{{ it.quality }}</el-tag>
-                                        <el-tag v-if="it.createdHere" size="mini" type="success" effect="plain">{{ $tp('created here') }}</el-tag>
-                                        <span v-if="it.compatibleModels.length > 1" class="spn-fits" :title="it.compatibleModels.join('\n')">
-                                            {{ $tp('fits {n} models', { n: it.compatibleModels.length }) }}</span>
-                                    </div>
-                                </div>
-                                <!-- the item as Zoho has it, to change (user ask 2026-10-20) -->
-                                <el-button v-if="canCreate" type="text" size="mini" icon="el-icon-edit" class="spn-fits-btn"
-                                    :title="$tp('See and change this item in Zoho')" @click="openEdit(it)">{{ $tp('Edit') }}</el-button>                            </div>
-                        </section>
-                      </div>
+                        </div>
                     </div>
+                    <div v-if="!searchLoading && !searchItems.length" class="lw-msg is-small">{{ searchQ.length < 2 ? $tp('Type at least 2 letters') : $tp('No parts found') }}</div>
+                    <div v-if="searchMore" class="lw-msg is-small">{{ $tp('Showing the first {n} — type more to narrow it down', { n: searchItems.length }) }}</div>
                 </template>
 
-                <!-- ── a brand: its series · a series: its models — tiles to
-                     pick from (no list, user 2026-10-07) ──────────────────── -->
-                <div v-else v-loading="loading" class="spn-pickview">
-                    <div class="spn-summary">
-                        <span>{{ $tp('{n} model(s)', { n: nodeRows.length }) }}</span>
-                        <span class="spn-dot">·</span>
-                        <span class="spn-ok">{{ $tp('{n} complete', { n: nodeSummary.complete }) }}</span>
-                        <span class="spn-dot">·</span>
-                        <span class="spn-miss">{{ $tp('{n} part(s) still to create', { n: nodeSummary.missingCells }) }}</span>
-                        <span v-for="p in nodeParts" :key="p.key" class="spn-partcount">{{ $tp(p.label) }} {{ haveCount(p.key) }}/{{ nodeRows.length }}</span>
+                <!-- ── all brands ── -->
+                <template v-else-if="!sel.brand && !sel.group">
+                    <div class="lw-summary">
+                        <span>{{ $tp('{n} model(s)', { n: catalogCounts.models }) }}</span><span class="lw-dot">·</span>
+                        <span>{{ $tp('{n} part(s)', { n: catalogCounts.parts }) }}</span>
                     </div>
-                    <div class="spn-pick-hint">{{ sel.type === 'series' ? $tp('Pick a model') : $tp('Pick a series') }}</div>
+                    <div class="lw-grid lw-tiles">
+                        <button v-for="b in catalog" :key="b.name" type="button" class="lw-tile" @click="go({ brand: b.name })">
+                            <brand-icon :brand="b.name" :label="b.name" :size="22" class="lw-tile-icon" />
+                            <span class="n">{{ b.name }}</span>
+                            <span class="c">{{ $tp('{n} model(s)', { n: b.models }) }} · {{ $tp('{n} part(s)', { n: b.parts }) }}</span>
+                        </button>
+                        <!-- items shown on their own, never under a model (阿姨) -->
+                        <button v-for="g in sideGroups" :key="'g:' + g.key" type="button" class="lw-tile lw-tile-group" @click="go({ group: g.key })">
+                            <span class="lw-tile-icon lw-group-icon"><i class="el-icon-folder-opened" /></span>
+                            <span class="n">{{ g.name }}</span>
+                            <span class="c">{{ $tp('{n} part(s)', { n: g.parts }) }}</span>
+                        </button>
+                    </div>
+                    <div v-if="!loading && !catalog.length" class="lw-msg">{{ $tp('No models here') }}</div>
+                </template>
 
-                    <div v-if="sel.type === 'brand'" class="spn-tiles">
-                        <div v-for="s in seriesTiles" :key="s.id" :class="['spn-tile', { 'is-missing': s.missing }]" @click="openSeries(s)">
-                            <div class="spn-tile-title">{{ s.label }}</div>
-                            <div class="spn-tile-sub">{{ $tp('{n} model(s)', { n: s.count }) }}</div>
-                            <div class="spn-bar"><span :style="{ width: Math.round(100 * (s.count - s.missing) / (s.count || 1)) + '%' }" /></div>
-                            <div class="spn-tile-foot">
-                                <span v-if="s.missing" class="spn-warn"><i class="el-icon-warning" /> {{ $tp('{n} missing', { n: s.missing }) }}</span>
-                                <span v-else class="spn-good"><i class="el-icon-success" /> {{ $tp('All complete') }}</span>
-                                <span class="spn-tile-done">{{ $tp('{done}/{n} complete', { done: s.count - s.missing, n: s.count }) }}</span>
-                            </div>
+                <!-- ── a brand: its series, their models ── -->
+                <template v-else-if="sel.type !== 'model' && sel.type !== 'group'">
+                    <div class="lw-chips lw-scroll">
+                        <button type="button" class="lw-chip" :aria-pressed="String(!sel.series)" @click="go({ brand: sel.brand })">
+                            {{ $tp('All') }}<span class="k">{{ brandNode ? brandNode.models : 0 }}</span></button>
+                        <button v-for="x in seriesTiles" :key="x.name" type="button" class="lw-chip" :aria-pressed="String(sel.series === x.name)" @click="go({ brand: sel.brand, series: x.name })">
+                            {{ seriesLabel(x.name) }}<span class="k">{{ x.models.length }}</span></button>
+                    </div>
+                    <div class="lw-bar">
+                        <input v-model="modelFilter" class="lw-filter" type="search" :placeholder="$tp('Filter {n} models', { n: nodeModels.length })">
+                    </div>
+                    <div v-if="shownModels.length" class="lw-grid lw-models">
+                        <button v-for="m in shownModels" :key="m.id" type="button" class="lw-model" @click="openRow(m)">
+                            <span v-if="!sel.series && seriesTiles.length > 1" class="lw-model-brand">{{ seriesLabel(m.series) }}</span>
+                            <span class="n">{{ m.name }}</span>
+                            <span v-if="m.codes" class="c" :title="m.codes">{{ m.codes }}</span>
+                            <span class="lw-model-foot">
+                                <span class="lw-dim">{{ $tp('{n} part(s)', { n: m.parts }) }}</span>
+                                <span v-if="draftsOf(m).length" class="spn-draft-tag">{{ $tp('{n} draft(s)', { n: draftsOf(m).length }) }}</span>
+                            </span>
+                        </button>
+                    </div>
+                    <div v-else-if="!loading" class="lw-msg">{{ nodeModels.length ? $tp('Nothing here with these filters') : $tp('No models here') }}</div>
+                </template>
+
+                <!-- ── a model: its parts ── -->
+                <template v-else-if="catModel || sideGroup">
+                    <div class="lw-mhead">
+                        <span v-if="sideGroup" class="lw-mhead-icon lw-group-icon is-big"><i class="el-icon-folder-opened" /></span>
+                        <brand-icon v-else :brand="catModel.brand" :size="28" class="lw-mhead-icon" />
+                        <div class="lw-mhead-text">
+                            <div class="lw-mtitle">{{ sideGroup ? sideGroup.name : catModel.name }}
+                                <span class="lw-count">{{ itemsLoading ? '' : $tp('{n} item(s)', { n: items.length }) }}</span></div>
+                            <div v-if="modelSub" class="lw-msub" :title="modelSub">{{ modelSub }}</div>
                         </div>
                     </div>
+                    <div v-if="model && model.note" class="spn-note"><i class="el-icon-info" /> {{ model.note }}</div>
+                    <!-- a listed model's store category: what it creates is filed there -->
+                    <div v-if="model && model.categoryId" class="spn-catline">
+                        <i class="el-icon-collection-tag" />
+                        <span class="spn-catline-label">{{ $tp('Store category') }}:</span>
+                        <span class="spn-cat-path" :title="categoryPathOf(model)">{{ categoryPathOf(model) }}</span>
+                        <el-button v-if="canCreate" type="text" size="mini" icon="el-icon-edit" @click="openLink(model)">{{ $tp('Change') }}</el-button>
+                    </div>
 
-                    <div v-else class="spn-tiles">
-                        <div v-for="r in nodeRows" :key="r._id" :class="['spn-tile', { 'is-missing': r.missing.length }]" @click="selectModel(r)">
-                            <div class="spn-tile-title">
-                                <i v-if="r.missing.length" class="el-icon-warning spn-node-warn" />
-                                <i v-else class="el-icon-success spn-node-ok" />
-                                {{ r.model }}
+                    <!-- the classifications, then their types -->
+                    <div class="lw-chips lw-scroll">
+                        <button type="button" class="lw-chip" :aria-pressed="String(classPick === 'all')" @click="pickClass('all')">
+                            {{ $tp('All') }}<span class="k">{{ items.length }}</span></button>
+                        <button v-for="g in groups" :key="g.key" type="button" class="lw-chip" :aria-pressed="String(classPick === g.key)" @click="pickClass(g.key)">
+                            {{ $tp(g.label) }}<span class="k">{{ g.items.length }}</span></button>
+                    </div>
+                    <div v-if="subChips.filter(c => c.value !== NO_SUB).length > 1" class="lw-chips lw-small lw-scroll">
+                        <button type="button" class="lw-chip" :aria-pressed="String(!subPick)" @click="subPick = ''">{{ $tp('Any') }}</button>
+                        <button v-for="s in subChips" :key="s.value" type="button" class="lw-chip" :aria-pressed="String(subPick === s.value)" @click="subPick = s.value">
+                            {{ s.label }}<span class="k">{{ s.count }}</span></button>
+                    </div>
+
+                    <div v-loading="itemsLoading" class="lw-grid lw-cards">
+                        <!-- make one of the picked classification -->
+                        <button v-for="c in leadCards" :key="c.key" type="button" class="lw-pcard lw-make" @click="c.open()">
+                            <span class="lw-pic"><i class="el-icon-plus" /></span>
+                            <span class="lw-info">
+                                <span class="lw-name">{{ c.title }}</span>
+                                <span class="lw-dim">{{ c.sub }}</span>
+                            </span>
+                        </button>
+                        <!-- drafts — not in Zoho yet -->
+                        <div v-for="d in shownDrafts" :key="d._id" class="lw-pcard lw-draft is-click" tabindex="0" @click="openDraft(d)" @keydown.enter="openDraft(d)">
+                            <div class="lw-pic">
+                                <img v-if="d.thumb" :src="d.thumb" alt="" loading="lazy">
+                                <i v-else class="el-icon-edit-outline" />
                             </div>
-                            <div class="spn-tile-sub" :title="(r.codes || []).join(' / ')">{{ (r.codes || []).join(' / ') || '—' }}
-                                <span v-if="(draftsByModel[r._id] || []).length" class="spn-draft-tag">{{ $tp('{n} draft(s)', { n: draftsByModel[r._id].length }) }}</span></div>
-                            <!-- its store category, or that it has none yet -->
-                            <div :class="['spn-tile-cat', { 'is-unlinked': !r.categoryId }]" :title="r.categoryId ? categoryPathOf(r) : ''">
-                                <i class="el-icon-collection-tag" /> {{ r.categoryId ? (r.categoryName || categoryPathOf(r)) : $tp('No store category') }}</div>
-                            <div class="spn-tile-parts">
-                                <span v-for="p in nodeParts" :key="p.key" :class="['spn-part', (r.have[p.key] || []).length ? 'ok' : 'miss']">
-                                    <i :class="(r.have[p.key] || []).length ? 'el-icon-check' : 'el-icon-close'" /> {{ $tp(p.label) }}
-                                </span>
+                            <div class="lw-info">
+                                <div class="lw-name">{{ d.name || $tp('(no name yet)') }}</div>
+                                <div class="lw-meta">
+                                    <span class="spn-draft-tag">{{ $tp('Draft') }}</span>
+                                    <span class="lw-dim">{{ draftWhen(d) }}</span>
+                                    <el-button v-if="canCreate" type="text" size="mini" icon="el-icon-delete" class="spn-dl-del lw-view" :title="$tp('Delete draft')" @click.stop="deleteDraft(d)" />
+                                </div>
                             </div>
                         </div>
+                        <!-- the model's items -->
+                        <div v-for="it in shownItems" :key="it.itemId" :class="['lw-pcard', { 'is-click': canCreate, 'is-archived': it.archived }]"
+                            :tabindex="canCreate ? 0 : -1" :title="canCreate ? $tp('See and change this item in Zoho') : ''" @click="canCreate && openEdit(it)" @keydown.enter="canCreate && openEdit(it)">
+                            <div class="lw-pic">
+                                <img v-if="it.imageUrl" v-zoho-img="it.itemId" :src="it.imageUrl" alt="" loading="lazy">
+                                <i v-else class="el-icon-picture-outline" />
+                            </div>
+                            <div class="lw-info">
+                                <div class="lw-name">{{ it.name }}</div>
+                                <div class="lw-meta">
+                                    <a class="lw-sku" :href="zohoLink(it.itemId)" target="_blank" rel="noopener" :title="$tp('Open in Zoho')" @click.stop>{{ $tp('SKU {sku}', { sku: it.sku || '—' }) }}</a>
+                                    <span v-if="it.quality" class="lw-tag">{{ it.quality }}</span>
+                                    <span v-if="it.createdHere" class="lw-tag is-new">{{ $tp('created here') }}</span>
+                                    <span v-if="it.archived" class="lw-tag is-arch">{{ $tp('archived') }}</span>
+                                    <span v-if="(it.compatibleModels || []).length > 1" class="lw-fits" :title="it.compatibleModels.join('\n')">{{ $tp('fits {n} models', { n: it.compatibleModels.length }) }}</span>
+                                    <span v-if="canCreate" class="lw-view">{{ $tp('Edit') }} ›</span>
+                                </div>
+                            </div>
+                        </div>
+                        <!-- any other product for the model -->
+                        <button v-for="c in tailCards" :key="c.key" type="button" class="lw-pcard lw-make" @click="c.open()">
+                            <span class="lw-pic"><i class="el-icon-plus" /></span>
+                            <span class="lw-info">
+                                <span class="lw-name">{{ c.title }}</span>
+                                <span class="lw-dim">{{ c.sub }}</span>
+                            </span>
+                        </button>
                     </div>
-                    <div v-if="!loading && !(sel.type === 'brand' ? seriesTiles.length : nodeRows.length)" class="spn-none-here">{{ $tp('No models here') }}</div>
-                </div>
+                    <div v-if="!itemsLoading && !leadCards.length && !shownDrafts.length && !shownItems.length" class="lw-msg">{{ $tp('Nothing here with these filters') }}</div>
+                </template>
+                <div v-else-if="!loading && sel.group" class="lw-msg">{{ $tp('No such group') }}
+                    <div><el-button size="small" @click="go({})">{{ $tp('All brands') }}</el-button></div></div>
+                <div v-else-if="!loading" class="lw-msg">{{ $tp('This model is not on the list (hidden or removed)') }}
+                    <div><el-button size="small" @click="go({ brand: sel.brand, series: sel.series })">{{ $tp('Back to {name}', { name: sel.series ? seriesLabel(sel.series) : sel.brand }) }}</el-button></div></div>
             </div>
         </div>
 
@@ -198,12 +259,12 @@
                 <div class="pd-head-main">
                     <div class="pd-head-title">{{ $tp('Create in Zoho Inventory') }}
                         <span v-if="createDraftId" class="spn-draft-tag">{{ $tp('Draft') }}</span></div>
-                    <div v-if="createRow" class="pd-head-sub">
-                        <b>{{ createRow.compatibleModel }}</b>
+                    <div v-if="createRow || createLoose" class="pd-head-sub">
+                        <b>{{ createRow ? createRow.compatibleModel : (createForm.compatibleModels.join(' / ') || $tp('New product')) }}</b>
                         <span v-if="createPart" class="spn-ct-part">{{ $tp(createPart.label) }}</span>
                         <template v-if="createDefaults">
                             <span v-if="createClass.classification" class="pd-meta">{{ $tp('Classification') }}: <b>{{ createClass.classification }}<template v-if="createClass.subClassification"> / {{ createClass.subClassification }}</template></b></span>
-                            <span class="pd-meta">{{ $tp('Device Brand') }}: <b>{{ createDefaults.deviceBrand }}</b></span>
+                            <span v-if="createDeviceBrand" class="pd-meta">{{ $tp('Device Brand') }}: <b>{{ createDeviceBrand }}</b></span>
                             <span v-if="createSeries" class="pd-meta">{{ $tp('Device Series') }}: <b>{{ createSeries }}</b></span>
                         </template>
                     </div>
@@ -229,6 +290,13 @@
                         {{ $tp('This name has no "… Compatible …" — change the models in it by hand.') }}</div>
                     <div v-if="createForm.name.length > 200" class="spn-price-warn"><i class="el-icon-warning-outline" />
                         {{ $tp('{n} characters — Zoho takes 200 at most', { n: createForm.name.length }) }}</div>
+                    <!-- not under a model: the Device Brand (its models are the Compatible Models' list) -->
+                    <el-form-item v-if="createLoose">
+                        <span slot="label">{{ $tp('Device Brand') }} <span class="spn-req">*</span></span>
+                        <el-select v-model="createLoose.deviceBrand" filterable :placeholder="$tp('Pick the brand')" style="width:100%" @change="onLooseBrand">
+                            <el-option v-for="b in catalog" :key="b.name" :label="b.name" :value="b.name" />
+                        </el-select>
+                    </el-form-item>
                     <!-- any other product: its Zoho classification (sets the qualities and the price formula) -->
                     <div v-if="isOther" class="spn-row">
                         <el-form-item class="spn-col">
@@ -270,11 +338,19 @@
                     </div>
                     <el-form-item>
                         <span slot="label">{{ $tp('Category') }} <span class="spn-req">*</span>
-                            <el-tooltip :content="$tp('The store category the model is linked to — every item created for it is filed there.')" placement="top">
+                            <el-tooltip :content="createLoose ? $tp('The store category the item is filed in — suggested from where this model has its parts') : $tp('The store category the model is linked to — every item created for it is filed there.')" placement="top">
                                 <i class="el-icon-info spn-help" /></el-tooltip></span>
-                        <!-- the model's link (2026-10-16), not picked per item; a model
+                        <!-- not under a listed model (2026-12-23): picked here -->
+                        <div v-if="createLoose" v-loading="categoriesLoading && !categories.length" class="spn-cat">
+                            <el-cascader v-model="createForm.categoryId" :options="categoryTree" :props="CATEGORY_PROPS" :filter-method="categoryFilter"
+                                filterable clearable :placeholder="$tp('Pick the category')" class="spn-cat-pick" />
+                            <el-tooltip :content="$tp('Read the categories again from Zoho (after adding one on the Categories page)')" placement="top">
+                                <el-button size="small" icon="el-icon-refresh" :loading="categoriesLoading" @click="loadCategories(true)" />
+                            </el-tooltip>
+                        </div>
+                        <!-- a listed model's link (2026-10-16), not picked per item; a model
                              without one is linked here first -->
-                        <div v-if="createRow && createRow.categoryId" class="spn-cat-linked">
+                        <div v-else-if="createRow && createRow.categoryId" class="spn-cat-linked">
                             <i class="el-icon-collection-tag" /><span class="spn-cat-path" :title="categoryPathOf(createRow)">{{ categoryPathOf(createRow) }}</span>
                             <el-button v-if="canCreate" type="text" size="mini" icon="el-icon-edit" @click="openLink(createRow)">{{ $tp('Change') }}</el-button>
                         </div>
@@ -321,8 +397,8 @@
                         :hint="$tp('Goes into the Compatible Model field in Zoho. One item can fit several models — it then counts for each of them.')">
                     <!-- every model of the brand on the page; the part counts for each one picked -->
                     <el-form-item class="spn-fits-item">
-                        <el-select v-model="createForm.compatibleModels" multiple filterable style="width:100%"
-                            :placeholder="$tp('Pick every model this part fits')" @change="followModels('create')">
+                        <el-select v-model="createForm.compatibleModels" multiple filterable :allow-create="!!createLoose" default-first-option style="width:100%"
+                            :disabled="!!createLoose && !createLoose.deviceBrand" :placeholder="$tp('Pick every model this part fits')" @change="followModels('create')">
                             <el-option v-for="m in modelOptions" :key="m" :label="m" :value="m" />
                         </el-select>
                     </el-form-item>
@@ -359,7 +435,7 @@
                 <!-- kept here, not in Zoho: open it again later to change or submit -->
                 <el-button size="small" icon="el-icon-document" :loading="draftSaving" :disabled="creating" @click="saveDraft()">{{ $tp('Save draft') }}</el-button>
                 <!-- a model without a store category creates nothing until it is linked -->
-                <el-button type="primary" size="small" icon="el-icon-check" :loading="creating" :disabled="draftSaving || (skuLoading && !createForm.sku) || !(createRow && createRow.categoryId)"
+                <el-button type="primary" size="small" icon="el-icon-check" :loading="creating" :disabled="draftSaving || (skuLoading && !createForm.sku) || !createCategoryId"
                     @click="submitCreate">{{ variantMode ? $tp('Create {n} variants', { n: namedVariants.length }) : $tp('Create item') }}</el-button>
             </div>
         </el-dialog>
@@ -369,7 +445,7 @@
              update the item") — only what is changed goes to Zoho; its own
              component since 2026-10-21 (components/ProductEditDialog.vue),
              shared with Listing → New Products ────────── -->
-        <product-edit-dialog :visible.sync="editVisible" :item-id="editItemId" :context="editContext" :model="model" @saved="refresh" />
+        <product-edit-dialog :visible.sync="editVisible" :item-id="editItemId" :context="editContext" :model="editModel" @saved="refresh" />
 
         <!-- ── Link a model to its store category (user ask 2026-10-16) ──
              an existing category, or a new one made here under a parent;
@@ -512,7 +588,6 @@
 </template>
 
 <script>
-import TreePanel from '@/components/TreePanel'
 import BrandIcon from '@/views/zohoInventory/components/BrandIcon'
 import ImagePicker from '@/views/zohoInventory/components/ImagePicker'
 import ProductEditDialog from './components/ProductEditDialog'
@@ -520,22 +595,27 @@ import VariantRows from './components/VariantRows'
 import FormCard from './components/FormCard'
 import LineIcon from './components/LineIcon'
 import { hasPermission } from '@/utils/permission'
-import { listNewProducts, addNewProductModel, updateNewProductModel, newProductModelItems, newProductModelOptions, nextNewProductSku, newProductCategories, createNewProductItem, saveNewProductDraft, updateNewProductDraft, getNewProductDraft, deleteNewProductDraft } from '@/api/sparePartsPurchase'
+import { listNewProducts, searchNewProducts, newProductCatalog, newProductCatalogItems, addNewProductModel, updateNewProductModel, newProductModelOptions, nextNewProductSku, newProductCategories, createNewProductItem, saveNewProductDraft, updateNewProductDraft, getNewProductDraft, deleteNewProductDraft } from '@/api/sparePartsPurchase'
 import { createCategory } from '@/api/website'
 import {
     zohoLink, formulaPricesFor, priceFamilyOf, CATEGORY_PROPS, categoryIndex, pickableCategories as pickableOf, categoryTreeOf, categoryPathIn, categoryFilter,
     PRICE_LISTS, blankPrices, swapModelsInName, blankFollow, modelsNamePartFor, withQualityTag, priceWarningsFor, newestModelFirst, blankVariant
 } from './shared'
 
-// the order the classifications are shown in after the needed parts
+// the order the classifications are shown in
 const CLASS_ORDER = ['Screen', 'Housing', 'Middle Frame', 'BackCover', 'Battery', 'Small Parts', 'IC', 'Tools', 'Accessory', 'Other']
 const CLASS_LABELS = { BackCover: 'Back Cover', '': 'Unclassified' }
 // any product beyond the brand's needed parts: its classification is picked
 // in the dialog (part "other" on the server)
 const OTHER = 'other'
-// a model's part cards (masonry): the narrowest a card gets, and the gap
-const GROUP_MIN = 360
-const GROUP_GAP = 12
+// a model's type chips: the items with no Sub Classification
+const NO_SUB = '\u0000none'
+// a brand's models no part gives a Device Series (the catalogue's own name)
+const OTHER_MODELS = 'Other models'
+// a search / filter word against one word of a name: its start — a word with
+// a number must not run on into more digits ("13" is not "130")
+const tokensOf = s => String(s || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+const tokenHit = (t, w) => t.startsWith(w) && !(/\d/.test(w) && /\d/.test(t.charAt(w.length)))
 const otherPart = () => ({ key: OTHER, label: 'Other product', classification: '', subClassification: '', priceFamily: null })
 // the Add / Edit Model dialog: the model, and its store category — an
 // existing one (pick) or one made here (new: name + parent; the *Touched
@@ -559,12 +639,10 @@ const CATEGORIES_TTL = 10 * 60 * 1000
 
 export default {
     name: 'SppNewProducts',
-    components: { TreePanel, BrandIcon, ImagePicker, ProductEditDialog, VariantRows, FormCard, LineIcon },
+    components: { BrandIcon, ImagePicker, ProductEditDialog, VariantRows, FormCard, LineIcon },
     data() {
         return {
             loading: false,
-            // the page body's width — how many masonry columns the part cards get
-            bodyWidth: 0,
             brands: [],
             qualities: [],
             // { classification: [qualities] } from iMobile Listing → Qualities
@@ -573,18 +651,40 @@ export default {
             // and the price formula each takes
             classifications: [],
             priceFamilies: {},
+            // this page's own models (Add model): their store category link, codes, drafts
             rows: [],
-            // the picked tree node: { type: brand | series | model, brand, series, modelId }
-            sel: { type: '', brand: '', series: '', modelId: '' },
-            expandedKeys: [],
+            // the brands and models, like the Listing Widget (GET /new-products/catalog):
+            // [{ name (Device Brand), key, parts, models, series: [{ name, key, parts, models: [{ name, parts, cat, listingId }] }] }]
+            catalog: [],
+            catalogCounts: { brands: 0, models: 0, parts: 0 },
+            sideGroups: [], // items shown on their own (阿姨): { key, name, parts }
+            // where you are — from the address (?brand=&series=&model=):
+            // { type: '' (all brands) | brand | series | model, brand (Device Brand), series, model (Compatible Model) }
+            sel: { type: '', brand: '', series: '', model: '', group: '' },
+            // the search box: what is typed, what was searched, the parts found
+            q: '',
+            searchQ: '',
+            searchItems: [],
+            searchMore: false,
+            searchLoading: false,
+            searchSeq: 0,
+            // a brand / series: the models' filter
+            modelFilter: '',
+            // a model: the classification chip ('all' or a group key) and the type chip
+            classPick: 'all',
+            subPick: '',
+            NO_SUB,
+            OTHER_MODELS,
             // the picked model's items
             items: [],
-            itemsMissing: null,
             itemsLoading: false,
             itemsSeq: 0,
             // create-item dialog
             createVisible: false,
             createRow: null,
+            // a product not under a listed model (2026-12-23): { deviceBrand, key } —
+            // the store category is createForm.categoryId then
+            createLoose: null,
             createPart: null,
             createDefaults: null,
             skuLoading: false,
@@ -603,7 +703,7 @@ export default {
             MAX_PHOTOS,
             skuSeq: 0,
             placeholderRate: 9999.99,
-            createForm: { name: '', sku: '', quality: '', rate: undefined, cost: undefined, compatibleModels: [], prices: blankPrices(), classification: '', subClassification: '' },
+            createForm: { name: '', sku: '', quality: '', rate: undefined, cost: undefined, compatibleModels: [], prices: blankPrices(), classification: '', subClassification: '', categoryId: '' },
             // linking a model to its store category
             linkVisible: false,
             linkRow: null,
@@ -630,6 +730,7 @@ export default {
             modelSaving: false,
             // the product dialog (components/ProductEditDialog.vue): which item
             editVisible: false,
+            editFromSearch: false, // Edit opened from a search result: the part may not fit the open model
             editItemId: '',
             // the name following the Compatible Models (the create dialog)
             nameFollow: { create: blankFollow() }
@@ -639,166 +740,214 @@ export default {
         canCreate() {
             return this.can('listing:product:create') // iMobile Listing since 2026-10-16
         },
-        // the open drafts by model
-        draftsByModel() {
+        // this page's own models by id
+        rowById() {
             const map = {}
-            for (const d of this.drafts) (map[d.modelId] = map[d.modelId] || []).push(d)
+            for (const r of this.rows) map[r._id] = r
             return map
         },
-        // Brand › Series › Model, in the server's order (series order, then model)
-        tree() {
+        // every model of the catalogue, flat: { id, brand, key, series, name, parts, cat, listingId, codes }
+        catModels() {
             const out = []
-            const brandNodes = new Map()
-            const seriesNodes = new Map()
-            for (const b of this.brands) {
-                const node = { id: 'b:' + b.value, type: 'brand', brand: b.value, label: b.label, children: [], count: 0, missing: 0 }
-                brandNodes.set(b.value, node)
-            }
-            for (const r of this.rows) {
-                const b = brandNodes.get(r.brand)
-                if (!b) continue
-                const series = r.series || 'Other'
-                const sid = `s:${r.brand}|${series}`
-                let s = seriesNodes.get(sid)
-                if (!s) {
-                    s = { id: sid, type: 'series', brand: r.brand, series, label: series, children: [], count: 0, missing: 0 }
-                    seriesNodes.set(sid, s)
-                    b.children.push(s)
+            for (const b of this.catalog) {
+                for (const x of b.series) {
+                    for (const m of x.models) {
+                        const row = m.listingId ? this.rowById[m.listingId] : null
+                        // a listed model's codes the name doesn't already say ("Galaxy S26 (S942)")
+                        const lower = m.name.toLowerCase()
+                        const codes = row ? (row.codes || []).filter(c => c && !lower.includes(String(c).toLowerCase())) : []
+                        out.push({
+                            id: `${b.name}|${m.name}`.toLowerCase(), brand: b.name, key: x.key || '', series: x.name, name: m.name, parts: m.parts,
+                            cat: m.cat || '', listingId: m.listingId || '', codes: codes.join(' / ')
+                        })
+                    }
                 }
-                const miss = r.missing.length
-                s.children.push({
-                    id: 'm:' + r._id, type: 'model', brand: r.brand, series, modelId: r._id,
-                    label: r.model,
-                    title: [r.compatibleModel, (r.codes || []).join(' / ')].filter(Boolean).join(' · '),
-                    hay: [r.model, r.compatibleModel, series, ...(r.codes || []), ...(r.aliases || [])].join(' ').toLowerCase(),
-                    missing: miss,
-                    drafts: (this.draftsByModel[r._id] || []).length,
-                    missingText: miss ? this.$tp('Missing: {parts}', { parts: this.partLabels(r.brand, r.missing) }) : ''
-                })
-                s.count++
-                b.count++
-                if (miss) { s.missing++; b.missing++ }
-            }
-            // the order (user 2026-10-21): the series with the most models first,
-            // and each series' models newest first (shared.js newestModelFirst)
-            const bySize = (a, b) => b.count - a.count || a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true })
-            for (const b of brandNodes.values()) {
-                if (!b.children.length) continue
-                b.children.sort(bySize)
-                for (const sn of b.children) sn.children.sort((x, y) => newestModelFirst(x.label, y.label))
-                out.push(b)
             }
             return out
         },
-        // the picked model (its row: coverage, codes, note)
-        model() {
+        // the open drafts by catalogue model: a listed model's, and the ones made
+        // outside a model under each model they name
+        draftsByCat() {
+            const byListing = {}
+            for (const m of this.catModels) if (m.listingId) (byListing[m.listingId] = byListing[m.listingId] || []).push(m.id)
+            const out = {}
+            const add = (id, d) => { const list = out[id] = out[id] || []; if (!list.includes(d)) list.push(d) }
+            for (const d of this.drafts) {
+                if (d.modelId) (byListing[d.modelId] || []).forEach(id => add(id, d))
+                else for (const cm of d.compatibleModels || []) add(`${d.deviceBrand}|${cm}`.toLowerCase(), d)
+            }
+            return out
+        },
+        // the picked model: the catalogue's, and this page's own record of it (if listed)
+        catModel() {
             if (this.sel.type !== 'model') return null
-            return this.rows.find(r => r._id === this.sel.modelId) || null
+            const id = `${this.sel.brand}|${this.sel.model}`.toLowerCase()
+            return this.catModels.find(m => m.id === id) || null
         },
-        // the needed parts the picked model has no item for
-        modelMissing() {
-            if (!this.model) return []
-            const keys = this.itemsMissing || this.model.missing
-            return this.partsOf(this.model.brand).filter(p => keys.includes(p.key))
+        // the open side group (?group=)
+        sideGroup() {
+            return this.sel.type === 'group' ? this.groupNamed(this.sel.group) : null
         },
-        // the picked model's items: the needed parts first (always shown,
-        // empty or not), then the other classifications; the model's drafts
-        // go with the group they will land in
+        model() {
+            return this.catModel && this.catModel.listingId ? this.rowById[this.catModel.listingId] || null : null
+        },
+        // the product dialog's model: the listed one, else the catalogue's shaped like it
+        editModel() {
+            if (this.editFromSearch) return null
+            const m = this.catModel
+            if (this.model || !m) return this.model
+            return { _id: null, brand: m.key, model: m.name, compatibleModel: m.name, aliases: [], codes: [], categoryId: m.cat || null }
+        },
+        // the picked model's items by classification (Zoho's order), its drafts
+        // with the classification they will have
         groups() {
-            if (!this.model) return []
-            const parts = this.partsOf(this.model.brand)
-            const needed = parts.map(p => ({ key: 'p:' + p.key, label: p.label, required: true, part: p, classification: p.classification, items: [], drafts: [] }))
+            if (!this.catModel && !this.sideGroup) return []
             const byKey = {}
-            needed.forEach(g => { byKey[g.key] = g })
-            const others = []
-            const groupOf = (key, c) => {
+            const list = []
+            const groupOf = c => {
+                const key = 'c:' + c
                 if (!byKey[key]) {
-                    byKey[key] = { key, label: CLASS_LABELS[c] || c, required: false, classification: c, items: [], drafts: [], order: CLASS_ORDER.indexOf(c) < 0 ? 99 : CLASS_ORDER.indexOf(c) }
-                    others.push(byKey[key])
+                    byKey[key] = { key, label: CLASS_LABELS[c] || c, classification: c, items: [], drafts: [], order: CLASS_ORDER.indexOf(c) < 0 ? 99 : CLASS_ORDER.indexOf(c) }
+                    list.push(byKey[key])
                 }
                 return byKey[key]
             }
-            for (const it of this.items) {
-                groupOf(it.part ? 'p:' + it.part : 'c:' + (it.classification || ''), it.classification || '').items.push(it)
-            }
-            for (const d of this.draftsByModel[this.model._id] || []) {
-                // an other-product draft of a needed part's classification counts as that part (as the server does)
-                const p = d.part === OTHER ? parts.find(x => x.classification === d.classification && (!x.subClassification || x.subClassification === d.subClassification)) : parts.find(x => x.key === d.part)
-                if (!p && d.part !== OTHER) continue
-                groupOf(p ? 'p:' + p.key : 'c:' + (d.classification || ''), d.classification || '').drafts.push(d)
-            }
-            others.sort((a, b) => a.order - b.order || a.label.localeCompare(b.label))
+            for (const it of this.items) groupOf(it.classification || '').items.push(it)
+            for (const d of this.catModel ? this.draftsOf(this.catModel) : []) groupOf(this.draftClass(d)).drafts.push(d)
+            list.sort((a, b) => a.order - b.order || a.label.localeCompare(b.label))
             const byName = (a, b) => (a.subClassification || '').localeCompare(b.subClassification || '') || a.name.localeCompare(b.name)
-            const all = needed.concat(others)
-            all.forEach(g => g.items.sort(byName))
-            return all
+            list.forEach(g => g.items.sort(byName))
+            return list
         },
-        // The part cards in masonry columns (user 2026-10-20): as many columns
-        // as fit (cards at least GROUP_MIN wide), each card into the shortest
-        // column so far — the leftmost on a tie, so the needed parts lead.
-        groupColumns() {
-            const count = Math.max(1, Math.floor((this.bodyWidth + GROUP_GAP) / (GROUP_MIN + GROUP_GAP)))
-            const cols = Array.from({ length: count }, () => ({ h: 0, cards: [] }))
-            for (const g of this.groups) {
-                let c = cols[0]
-                for (const x of cols) if (x.h < c.h) c = x
-                c.cards.push(g)
-                // a card's rough height: its head, then a row per item / draft (or the "none yet" line)
-                const rows = g.items.length + this.partDrafts(g).length
-                c.h += 38 + (rows ? rows * 60 : 34) + GROUP_GAP
-            }
-            return cols.map(c => c.cards)
-        },
-        // a brand / series: its models
-        nodeRows() {
+        // a brand / series: its models — the series in the chips' order, newest first
+        nodeModels() {
             const { type, brand, series } = this.sel
-            return this.rows.filter(r => {
-                if (!type) return true
-                if (r.brand !== brand) return false
-                return type !== 'series' || (r.series || 'Other') === series
-            }).sort((x, y) => newestModelFirst(x.model, y.model)) // as the tree
+            if (!type) return []
+            return this.catModels.filter(m => m.brand === brand && (type !== 'series' || m.series === series))
+                .sort((x, y) => this.seriesRank(x) - this.seriesRank(y) || newestModelFirst(x.name, y.name))
         },
         seriesTiles() {
-            const b = this.tree.find(n => n.id === 'b:' + this.sel.brand)
-            return b ? b.children : []
+            return this.brandNode ? this.brandNode.series : []
         },
-        nodeParts() {
-            const brand = this.sel.brand || (this.brands[0] && this.brands[0].value)
-            return this.partsOf(brand)
+        // ── the layout (2026-12-23) ──
+        // the crumbs: All brands › brand › series › model (or the search)
+        crumbs() {
+            const out = [{ label: this.$tp('All brands'), to: {} }]
+            if (this.searching) return out.concat({ label: this.$tp('Search: {q}', { q: this.searchQ }) })
+            const { brand, series } = this.sel
+            if (brand) out.push({ label: brand, to: { brand } })
+            if (brand && series) out.push({ label: this.seriesLabel(series), to: { brand, series } })
+            if (this.sel.type === 'model') out.push({ label: this.catModel ? this.catModel.name : this.sel.model })
+            if (this.sel.type === 'group') out.push({ label: this.sideGroup ? this.sideGroup.name : this.sel.group })
+            return out
         },
-        nodeSummary() {
-            return {
-                complete: this.nodeRows.filter(r => !r.missing.length).length,
-                missingCells: this.nodeRows.reduce((t, r) => t + r.missing.length, 0)
+        searching() {
+            return !!this.searchQ
+        },
+        // each model's words (brand, series, name; a listed one's model, codes and other names)
+        catTokens() {
+            const map = new Map()
+            for (const m of this.catModels) {
+                const row = m.listingId ? this.rowById[m.listingId] : null
+                map.set(m.id, tokensOf([m.brand, m.series === OTHER_MODELS ? '' : m.series, m.name, ...(row ? [row.model, ...(row.codes || []), ...(row.aliases || [])] : [])].join(' ')))
             }
+            return map
         },
-        headTitle() {
-            if (this.model) return this.model.compatibleModel || `${this.model.brand} ${this.model.model}`
-            if (this.sel.type === 'series') return `${this.brandLabel(this.sel.brand)} ${this.sel.series}`
-            if (this.sel.type === 'brand') return this.brandLabel(this.sel.brand)
-            return this.$tt('Listing')
+        // the search: the models with every word, newest first — a word no
+        // model has ("screen" in "iphone 13 screen") is left out
+        searchModels() {
+            const all = tokensOf(this.searchQ)
+            const words = all.filter(w => this.catModels.some(m => (this.catTokens.get(m.id) || []).some(t => tokenHit(t, w))))
+            if (!words.length) return []
+            return this.catModels.filter(m => this.modelHas(m, words)).sort((x, y) => newestModelFirst(x.name, y.name))
         },
-        headCount() {
-            if (this.model) return this.itemsLoading ? '' : this.$tp('{n} item(s)', { n: this.items.length })
-            return this.$tp('{n} model(s)', { n: this.nodeRows.length })
+        // the parts found: the models each one fits
+        searchItemModels() {
+            const byId = new Map(this.catModels.map(m => [m.id, m]))
+            const out = {}
+            for (const it of this.searchItems) out[it.itemId] = (it.compatibleModels || []).map(cm => byId.get(`${it.brand}|${cm}`.toLowerCase())).filter(Boolean)
+            return out
         },
-        headSub() {
-            if (this.model) {
-                const m = this.model
-                const bits = [[this.brandLabel(m.brand), m.series || 'Other', m.model].join(' › ')]
-                if (m.codes && m.codes.length) bits.push(m.codes.join(' / '))
-                if (m.aliases && m.aliases.length) bits.push(`${this.$tp('also')}: ${m.aliases.join(', ')}`)
-                return bits.join(' · ')
+        brandNode() {
+            return this.catalog.find(b => b.name === this.sel.brand) || null
+        },
+        // the brand's series by their place in the chips (most parts first)
+        seriesOrder() {
+            const out = {}
+            this.seriesTiles.forEach((x, i) => { out[x.name] = i })
+            return out
+        },
+        // a brand / series: its models after the filter
+        shownModels() {
+            const words = tokensOf(this.modelFilter)
+            return words.length ? this.nodeModels.filter(m => this.modelHas(m, words)) : this.nodeModels
+        },
+        // a model: its codes and other names under the title
+        modelSub() {
+            const m = this.model
+            if (!m) return ''
+            const bits = []
+            if (m.codes && m.codes.length) bits.push(m.codes.join(' / '))
+            if (m.aliases && m.aliases.length) bits.push(`${this.$tp('also')}: ${m.aliases.join(', ')}`)
+            return bits.join(' · ')
+        },
+        // the classification chip picked (null = All)
+        pickedGroup() {
+            return this.classPick === 'all' ? null : this.groups.find(g => g.key === this.classPick) || null
+        },
+        // the type chips: the Sub Classifications among the items shown
+        subChips() {
+            const pool = this.pickedGroup ? this.pickedGroup.items : this.items
+            const counts = new Map()
+            for (const it of pool) counts.set(it.subClassification || '', (counts.get(it.subClassification || '') || 0) + 1)
+            const list = [...counts.entries()].filter(([v]) => v).map(([value, count]) => ({ value, label: value, count }))
+                .sort((a, b) => a.label.localeCompare(b.label))
+            if (list.length && counts.has('')) list.push({ value: NO_SUB, label: this.$tp('No type'), count: counts.get('') })
+            return list
+        },
+        // the cards: the picked classification's items (the needed parts first), of the picked type
+        shownItems() {
+            const pool = this.pickedGroup ? this.pickedGroup.items : this.groups.flatMap(g => g.items)
+            if (!this.subPick) return pool
+            return pool.filter(it => (this.subPick === NO_SUB ? !it.subClassification : it.subClassification === this.subPick))
+        },
+        shownDrafts() {
+            if (this.subPick) return []
+            return this.pickedGroup ? this.pickedGroup.drafts : this.groups.flatMap(g => g.drafts)
+        },
+        // the "make one" card before the items: one of the picked classification
+        leadCards() {
+            const g = this.pickedGroup
+            if (!this.catModel || !g || !this.canCreate || this.itemsLoading || this.subPick) return []
+            if (!this.classificationValues.includes(g.classification)) return []
+            return [{ key: 'cls:' + g.key, title: this.$tp('Create {part}', { part: this.$tp(g.label) }), sub: this.$tp('Another one for this model'), open: () => this.createFor(g.classification) }]
+        },
+        // …and after the items, any product (All)
+        tailCards() {
+            if (this.sideGroup && this.canCreate && !this.itemsLoading && !this.pickedGroup && !this.subPick) {
+                return [{ key: 'other', title: this.$tp('Add product'), sub: this.$tp('Filed under {name}', { name: this.sideGroup.name }), open: () => this.openAddProduct() }]
             }
-            return this.$tp('Every {brand} model needs a {parts}.', { brand: this.brandLabel(this.sel.brand || (this.brands[0] && this.brands[0].value)), parts: this.neededText(this.sel.brand || (this.brands[0] && this.brands[0].value)) })
+            if (!this.catModel || !this.canCreate || this.itemsLoading || this.pickedGroup || this.subPick) return []
+            return [{ key: 'other', title: this.$tp('Add product'), sub: this.$tp('Any other product for this model'), open: () => this.createFor() }]
         },
-        // the Device Series the item will get — from the picked models (the
-        // server's rule, sent per model with the list)
+        // the Device Series the item will get — from the picked models: a listed
+        // model's (the server's rule, sent with the list), else the catalogue's
         createSeries() {
             const byModel = {}
-            for (const r of this.rows) if (r.compatibleModel) byModel[r.compatibleModel] = r.deviceSeries
-            const all = (this.createForm.compatibleModels || []).flatMap(m => String(byModel[m] || '').split(';').map(x => x.trim())).filter(Boolean)
+            for (const r of this.rows) if (r.compatibleModel) byModel[r.compatibleModel.toLowerCase()] = r.deviceSeries
+            const brand = String(this.createDeviceBrand || '').toLowerCase()
+            for (const m of this.catModels) if (m.brand.toLowerCase() === brand && m.series !== OTHER_MODELS && !byModel[m.name.toLowerCase()]) byModel[m.name.toLowerCase()] = m.series
+            const all = (this.createForm.compatibleModels || []).flatMap(m => String(byModel[String(m).toLowerCase()] || '').split(';').map(x => x.trim())).filter(Boolean)
             return [...new Set(all)].join('; ')
+        },
+        // the dialog's Device Brand, and the store category the item goes to
+        createDeviceBrand() {
+            if (this.createLoose) return this.createLoose.deviceBrand
+            return this.createDefaults ? this.createDefaults.deviceBrand : ''
+        },
+        createCategoryId() {
+            if (this.createLoose) return this.createForm.categoryId || ''
+            return (this.createRow && this.createRow.categoryId) || ''
         },
         // the footer: what Create item will make ("SKU 22412 · 2 photos · 3 prices")
         createSummary() {
@@ -812,7 +961,8 @@ export default {
             if (cost > 0) bits.push(this.$tp('Cost {cost}', { cost: '$' + cost.toFixed(2) }))
             const prices = Object.values(this.createForm.prices || {}).filter(v => v != null && v !== '').length
             if (prices) bits.push(this.$tp('{n} price list(s)', { n: prices }))
-            if (this.createRow && this.createRow.categoryId) bits.push(this.createRow.categoryName || this.categoryPathOf(this.createRow))
+            if (this.createLoose && this.createForm.categoryId) bits.push(this.categoryPath(this.createForm.categoryId))
+            else if (this.createRow && this.createRow.categoryId) bits.push(this.createRow.categoryName || this.categoryPathOf(this.createRow))
             return bits.join(' · ')
         },
         // ── a product with variants ──
@@ -905,52 +1055,49 @@ export default {
         priceWarnings() {
             return this.priceWarningsOf(this.createForm.prices, this.createForm.cost)
         },
-        // the brand's models, for the create dialog's Compatible Model picker
+        // the create dialog's Compatible Model picker: the brand's models on this
+        // page and in the catalogue (a typed one not in it, first)
         modelOptions() {
-            return this.modelOptionsOf(this.createRow ? this.createRow.brand : this.sel.brand)
+            const key = this.createRow ? this.createRow.brand : this.createLoose ? this.createLoose.key : ''
+            const seen = new Set()
+            const list = (key ? this.modelOptionsOf(key) : []).concat(this.catalogModelsFor(this.createDeviceBrand, key))
+                .filter(m => m && !seen.has(m.toLowerCase()) && seen.add(m.toLowerCase()))
+                .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+            return [...(this.createForm.compatibleModels || []).filter(m => !seen.has(String(m).toLowerCase())), ...list]
         },
-        // the create dialog's brand
+        // the create dialog's brand (its naming rule): a BRANDS key, else the Device Brand
         createBrand() {
-            return this.createRow ? this.createRow.brand : this.sel.brand
+            if (this.createRow) return this.createRow.brand
+            return this.createLoose ? this.createLoose.key || this.createLoose.deviceBrand : ''
         },
         // what the product dialog needs from this page (no read of its own)
         editContext() {
-            return { brand: this.sel.brand, brands: this.brands, rows: this.rows, qualities: this.qualities, qualitiesByClass: this.qualitiesByClass, classifications: this.classifications, priceFamilies: this.priceFamilies, priceFormulas: this.priceFormulas }
+            return {
+                brand: this.editFromSearch ? '' : this.model ? this.model.brand : this.catModel ? this.catModel.key : this.brandNode ? this.brandNode.key : '',
+                brands: this.brands, rows: this.rows, qualities: this.qualities, qualitiesByClass: this.qualitiesByClass, classifications: this.classifications,
+                priceFamilies: this.priceFamilies, priceFormulas: this.priceFormulas, catalogModels: this.catalogModelsFor
+            }
         }
     },
     watch: {
-        // a rebuilt tree (a reload) loses its open branch and
-        // highlight: put them back
-        tree() {
-            this.$nextTick(() => {
-                const key = this.selKey()
-                if (key) this.revealInTree(key)
-            })
+        // where you are is in the address: Back / Forward and links move the page
+        // (and leave the search)
+        '$route.query'() {
+            if (this.$route.path !== this.ownPath) return
+            if (this.searchQ || this.q) this.clearSearch()
+            this.applyQuery()
         }
     },
     created() {
+        this.ownPath = this.$route.path
+        this.applyQuery()
         this.load()
     },
-    mounted() {
-        this.measureBody()
-        window.addEventListener('resize', this.measureBody)
-        // the tree folding / unfolding changes the width without a window resize
-        if (window.ResizeObserver && this.$refs.body) {
-            this.bodyObs = new ResizeObserver(() => this.measureBody())
-            this.bodyObs.observe(this.$refs.body)
-        }
-    },
     beforeDestroy() {
-        window.removeEventListener('resize', this.measureBody)
-        if (this.bodyObs) this.bodyObs.disconnect()
+        clearTimeout(this.searchTimer)
     },
     methods: {
         zohoLink,
-        // the width the part cards share (masonry columns)
-        measureBody() {
-            const el = this.$refs.body
-            if (el && el.clientWidth) this.bodyWidth = el.clientWidth
-        },
         can(p) {
             return hasPermission(this.$store.getters.permissions, p)
         },
@@ -962,37 +1109,146 @@ export default {
         partsOf(brand) {
             return ((this.brands.find(b => b.value === brand) || {}).parts) || []
         },
-        partLabels(brand, keys) {
-            return this.partsOf(brand).filter(p => keys.includes(p.key)).map(p => this.$tp(p.label)).join(', ')
-        },
-        // "Screen, Battery and Charging Port"
-        neededText(brand) {
-            const labels = this.partsOf(brand).map(p => this.$tp(p.label))
-            if (labels.length < 2) return labels.join('')
-            return labels.slice(0, -1).join(', ') + ' ' + this.$tp('and') + ' ' + labels[labels.length - 1]
-        },
         brandLabel(brand) {
             return ((this.brands.find(b => b.value === brand) || {}).label) || brand || ''
         },
-        haveCount(partKey) {
-            return this.nodeRows.filter(r => (r.have[partKey] || []).length).length
+        // a model has every word (at the start of one of its words)
+        modelHas(m, words) {
+            const tokens = this.catTokens.get(m.id) || []
+            return words.every(w => tokens.some(t => tokenHit(t, w)))
         },
-        // the tree search also finds model codes and other names
-        treeFilter(value, data) {
-            if (!value) return true
-            const q = String(value).trim().toLowerCase()
-            return (data.hay || String(data.label || '').toLowerCase()).includes(q)
+        seriesRank(m) {
+            const i = this.seriesOrder[m.series]
+            return i == null ? 999 : i
         },
-        selKey() {
-            const { type, brand, series, modelId } = this.sel
-            if (type === 'model') return 'm:' + modelId
-            if (type === 'series') return `s:${brand}|${series}`
-            if (type === 'brand') return 'b:' + brand
-            return null
+        seriesLabel(name) {
+            return name === OTHER_MODELS ? this.$tp('Other models') : name
+        },
+        draftsOf(m) {
+            return (m && this.draftsByCat[m.id]) || []
+        },
+        // a draft's classification: a needed part's, or the one picked
+        draftClass(d) {
+            if (d.part === OTHER) return d.classification || ''
+            return (this.partsOf(d.brand).find(p => p.key === d.part) || {}).classification || ''
+        },
+        // a Device Brand's models in the catalogue (a BRANDS key: its series only — ASUS is Other › Asus)
+        catalogModelsFor(deviceBrand, key) {
+            const b = String(deviceBrand || '').toLowerCase()
+            if (!b) return []
+            return this.catModels.filter(m => m.brand.toLowerCase() === b && (!key || !m.key || m.key === key)).map(m => m.name)
+        },
+        modelsOfItem(it) {
+            return this.searchItemModels[it.itemId] || []
+        },
+        groupNamed(key) {
+            return this.sideGroups.find(g => g.key === key) || null
+        },
+        // ── where you are (2026-12-23: the address, not a tree) ────
+        // ?brand=&series=&model= (Device Brand, series, Compatible Model) → sel; a new model loads its items
+        applyQuery() {
+            const q = this.$route.query || {}
+            const brand = String(q.brand || '')
+            const series = brand ? String(q.series || '') : ''
+            const model = brand ? String(q.model || '') : ''
+            const group = brand ? '' : String(q.group || '')
+            const type = model ? 'model' : series ? 'series' : brand ? 'brand' : group ? 'group' : ''
+            const newModel = `${brand}|${model}|${group}` !== `${this.sel.brand}|${this.sel.model}|${this.sel.group}`
+            const newBrand = brand !== this.sel.brand
+            this.sel = { type, brand, series, model, group }
+            if (newBrand) this.modelFilter = ''
+            if (newModel) {
+                this.items = []
+                this.classPick = 'all'
+                this.subPick = ''
+                if (model || group) this.loadItems()
+            }
+        },
+        // an address from before 2026-12-23 (?brand=<page brand>&model=<listing id>,
+        // the page's own series) → the catalogue's
+        fixOldQuery() {
+            const q = this.$route.query || {}
+            if (!q.brand || !this.catalog.length) return
+            let brand = String(q.brand)
+            let series = String(q.series || '')
+            let model = String(q.model || '')
+            let b = this.catalog.find(x => x.name === brand) || this.catalog.find(x => x.name.toLowerCase() === brand.toLowerCase())
+            if (!b) {
+                // a page brand that is a series of another Device Brand (ASUS = Other › Asus)
+                for (const x of this.catalog) {
+                    const hit = x.series.find(y => y.key === brand && y.key !== x.key)
+                    if (hit) { b = x; series = hit.name; break }
+                }
+            }
+            if (b) brand = b.name
+            if (/^[a-f0-9]{24}$/.test(model)) {
+                const m = this.catModels.find(x => x.listingId === model)
+                if (m) { brand = m.brand; series = m.series; model = m.name } else model = ''
+            }
+            if (b && series && !b.series.some(x => x.name === series)) series = ''
+            const query = { ...(brand ? { brand } : {}), ...(brand && series ? { series } : {}), ...(brand && model ? { model } : {}) }
+            if (['brand', 'series', 'model'].every(k => String(q[k] || '') === String(query[k] || ''))) return
+            this.$router.replace({ path: this.$route.path, query }).catch(() => {})
+        },
+        // go somewhere: { brand, series, model } or { group } (the search is left)
+        go(to) {
+            if (!to) return
+            this.clearSearch()
+            const query = {}
+            if (to.brand) query.brand = to.brand
+            if (to.brand && to.series) query.series = to.series
+            if (to.brand && to.model) query.model = to.model
+            if (!to.brand && to.group) query.group = to.group
+            const now = this.$route.query || {}
+            if (['brand', 'series', 'model', 'group'].every(k => String(now[k] || '') === String(query[k] || ''))) { this.applyQuery(); return }
+            this.$router.push({ path: this.$route.path, query }).catch(() => {})
+            window.scrollTo && window.scrollTo(0, 0)
+        },
+        // a catalogue model
+        openRow(m) {
+            this.go({ brand: m.brand, series: m.series, model: m.name })
+        },
+        pickClass(key) {
+            this.classPick = key
+            this.subPick = ''
+        },
+        // ── the search box ──
+        onSearchInput() {
+            clearTimeout(this.searchTimer)
+            this.searchTimer = setTimeout(() => this.runSearch(), 300)
+        },
+        clearSearch() {
+            clearTimeout(this.searchTimer)
+            this.searchSeq++
+            this.q = ''
+            this.searchQ = ''
+            this.searchItems = []
+            this.searchMore = false
+            this.searchLoading = false
+        },
+        async runSearch() {
+            const q = String(this.q || '').replace(/\s+/g, ' ').trim()
+            const seq = ++this.searchSeq
+            this.searchQ = q
+            if (q.length < 2) { this.searchItems = []; this.searchMore = false; this.searchLoading = false; return }
+            this.searchLoading = true
+            try {
+                const r = await searchNewProducts(q)
+                if (seq !== this.searchSeq) return
+                if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                this.searchItems = r.items || []
+                this.searchMore = !!r.more
+            } catch (e) {
+                if (seq === this.searchSeq) this.$message.error(this.msg(e, this.$tp('The search failed')))
+            } finally {
+                if (seq === this.searchSeq) this.searchLoading = false
+            }
         },
         // ── loading ────────────────────────────────────────────────
-        async load() {
+        // this page's lists, and the brands and models (in parallel)
+        async load(fresh) {
             this.loading = true
+            this.catalogLoad = this.loadCatalog(fresh)
             try {
                 const r = await listNewProducts({})
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
@@ -1005,29 +1261,38 @@ export default {
                 this.priceFormulas = r.priceFormulas || {}
                 this.rows = r.rows || []
                 this.drafts = r.drafts || []
-                // the first brand to start with; a hidden model falls back to its series
-                if (!this.sel.type && this.brands[0]) {
-                    this.sel = { type: 'brand', brand: this.brands[0].value, series: '', modelId: '' }
-                    this.expandedKeys = ['b:' + this.brands[0].value]
-                } else if (this.sel.type === 'model' && !this.model) {
-                    this.sel = { ...this.sel, type: 'series', modelId: '' }
-                }
             } catch (e) {
                 this.$message.error(this.msg(e, this.$tp('Failed to load the models')))
-            } finally {
-                this.loading = false
+            }
+            await this.catalogLoad
+            this.loading = false
+        },
+        async loadCatalog(fresh) {
+            try {
+                const r = await newProductCatalog(fresh)
+                if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                this.catalog = r.brands || []
+                this.catalogCounts = r.counts || this.catalogCounts
+                this.sideGroups = r.groups || []
+                this.fixOldQuery()
+            } catch (e) {
+                this.$message.error(this.msg(e, this.$tp('Failed to load the models')))
             }
         },
         async loadItems() {
-            if (this.sel.type !== 'model') return
+            if (this.sel.type !== 'model' && this.sel.type !== 'group') return
             const seq = ++this.itemsSeq
             this.itemsLoading = true
             try {
-                const r = await newProductModelItems(this.sel.modelId)
+                // a listed model's items made here count before the register has them: its record id goes along
+                if (!this.catalog.length && this.catalogLoad) await this.catalogLoad
+                if (seq !== this.itemsSeq) return
+                const m = this.catModel
+                const r = await newProductCatalogItems(this.sel.type === 'group' ? { group: this.sel.group }
+                    : { brand: this.sel.brand, model: m ? m.name : this.sel.model, listingId: (m && m.listingId) || '' })
                 if (seq !== this.itemsSeq) return
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 this.items = r.items || []
-                this.itemsMissing = r.missing || null
             } catch (e) {
                 if (seq === this.itemsSeq) this.$message.error(this.msg(e, this.$tp('Failed to load the parts')))
             } finally {
@@ -1035,8 +1300,9 @@ export default {
             }
         },
         async refresh() {
-            await this.load()
+            await this.load(true)
             this.loadItems()
+            if (this.searchQ) this.runSearch()
         },
         // The model part of a name for a Compatible Model list (./shared modelsNamePartFor)
         modelsNamePart(brand, models) {
@@ -1050,6 +1316,8 @@ export default {
             const st = this.nameFollow[kind]
             const part = this.modelsNamePart(this.createBrand, form.compatibleModels)
             if (!part) return
+            // nothing typed yet (Add product with no model): the name starts from the models
+            if (!String(form.name || '').trim()) { form.name = `${part} Compatible `; st.part = part; st.note = ''; return }
             const next = swapModelsInName(form.name, st.part, part)
             if (next == null) { st.note = 'manual'; return }
             if (next !== form.name) {
@@ -1079,49 +1347,16 @@ export default {
         },
         // ── Edit an existing item (2026-10-20): components/ProductEditDialog.vue ──
         openEdit(it) {
+            this.editFromSearch = this.searching
             this.editItemId = String(it.itemId)
             this.editVisible = true
         },
-        onNode(data) {
-            this.sel = { type: data.type, brand: data.brand, series: data.series || '', modelId: data.modelId || '' }
-            this.items = []
-            this.itemsMissing = null
-            this.loadItems()
-        },
-        // a series tile → that series (its models), the tree follows
-        openSeries(s) {
-            this.sel = { type: 'series', brand: s.brand, series: s.series, modelId: '' }
-            this.items = []
-            this.itemsMissing = null
-            this.$nextTick(() => this.revealInTree(s.id))
-        },
-        // open a model (a tile, or after adding / editing one) and show it in the tree
+        // open a listed model (after adding / editing one): the same one reloads its items
         selectModel(row) {
-            const series = row.series || 'Other'
-            this.sel = { type: 'model', brand: row.brand, series, modelId: row._id }
-            this.items = []
-            this.itemsMissing = null
-            this.$nextTick(() => this.revealInTree('m:' + row._id))
-            this.loadItems()
-        },
-        // open the node's branch (one branch per level, as a click leaves
-        // it), highlight it and scroll it into view
-        revealInTree(key) {
-            const tree = this.$refs.treeRef && this.$refs.treeRef.$refs.treeRef
-            const node = tree && tree.getNode(key)
-            if (!node) return
-            // a brand / series opens too; a model opens its parents
-            for (let n = node.childNodes.length ? node : node.parent; n && n.level > 0; n = n.parent) {
-                (n.parent ? n.parent.childNodes : []).forEach(sib => { if (sib !== n && sib.expanded) sib.collapse() })
-                n.expand()
-            }
-            tree.setCurrentKey(key)
-            // after the branch has finished opening
-            clearTimeout(this.revealTimer)
-            this.revealTimer = setTimeout(() => {
-                const el = tree.$el.querySelector('.is-current > .el-tree-node__content')
-                if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' })
-            }, 350)
+            const m = this.catModels.find(x => x.listingId === row._id)
+            if (!m) { this.go({ brand: (this.brands.find(b => b.value === row.brand) || {}).deviceBrand || row.brand }); return }
+            if (this.catModel && this.catModel.id === m.id) { this.loadItems(); return }
+            this.openRow(m)
         },
         // ── Create a Zoho item ─────────────────────────────────────
         // Opens at once: the name, Zoho fields and price came with the list;
@@ -1135,6 +1370,7 @@ export default {
             this.appliedQuality = ''
             this.createNarrow = window.innerWidth < 900
             this.createRow = row
+            this.createLoose = null
             this.createPart = part
             this.createDefaults = { classification: part.classification, subClassification: part.subClassification, deviceBrand: brand.deviceBrand || row.brand }
             this.createForm = {
@@ -1147,12 +1383,82 @@ export default {
                 prices: blankPrices(),
                 // any other product only
                 classification: '',
-                subClassification: ''
+                subClassification: '',
+                categoryId: ''
             }
             this.lastAuto = null
             this.nameFollow.create = { ...blankFollow(), part: this.modelsNamePart(row.brand, this.createForm.compatibleModels) }
             this.createVisible = true
             this.loadNextSku()
+        },
+        // Add product on a model: a listed model with a store category makes it
+        // as before (its name rules — the Screen / Battery template — and its
+        // category); any other model in the dialog's loose form, the model and
+        // the category its parts are in filled in.
+        createFor(classification) {
+            const m = this.catModel
+            if (!m) return this.openAddProduct()
+            const row = this.model
+            if (row && row.categoryId && String(row.compatibleModel || '').toLowerCase() === m.name.toLowerCase()) {
+                const part = classification && this.partsOf(row.brand).find(p => p.classification === classification && !p.subClassification)
+                return part ? this.openCreate(row, part) : this.openCreateOther(row, classification)
+            }
+            this.openCreateLoose({ deviceBrand: m.brand, key: m.key || (row ? row.brand : ''), models: [m.name], classification, categoryId: m.cat })
+        },
+        // Add product not under a model: the brand (and series) you are in
+        openAddProduct() {
+            if (this.sideGroup) return this.openCreateLoose({ subClassification: this.sideGroup.name })
+            const b = this.brandNode
+            const x = b && this.sel.series ? b.series.find(y => y.name === this.sel.series) : null
+            this.openCreateLoose({ deviceBrand: b ? b.name : '', key: x ? x.key : b ? b.key : '' })
+        },
+        // The create dialog for a product not under a listed model
+        // (2026-12-23): the Device Brand, the models and the store category are
+        // the dialog's; the classification is picked there as for any other product.
+        openCreateLoose({ deviceBrand = '', key = '', models = [], classification = '', subClassification = '', categoryId = '' } = {}) {
+            this.clearCreateFiles()
+            this.clearVariants()
+            this.variantMode = false
+            this.createDraftId = null
+            this.appliedQuality = ''
+            this.createNarrow = window.innerWidth < 900
+            this.createRow = null
+            this.createLoose = { deviceBrand, key }
+            this.createPart = otherPart()
+            this.createDefaults = { classification: '', subClassification: '', deviceBrand }
+            const lead = models.length ? this.modelsNamePart(key || deviceBrand, models) : ''
+            this.createForm = {
+                name: lead ? `${lead} Compatible ` : '',
+                sku: '',
+                quality: '',
+                rate: this.placeholderRate,
+                cost: undefined,
+                compatibleModels: [...models],
+                prices: blankPrices(),
+                classification: this.classificationValues.includes(classification) ? classification : '',
+                subClassification,
+                categoryId: categoryId || ''
+            }
+            this.lastAuto = null
+            this.nameFollow.create = { ...blankFollow(), part: lead }
+            this.createVisible = true
+            this.loadNextSku()
+            this.ensureCategories()
+        },
+        // the categories for the picker; a suggested one that can't be picked (hidden) is cleared
+        async ensureCategories() {
+            if (!this.categories.length || Date.now() - this.categoriesAt > CATEGORIES_TTL) await this.loadCategories()
+            const id = this.createLoose && this.createForm.categoryId
+            if (id && this.categories.length && !this.pickableCategories.some(c => String(c.id) === String(id))) this.createForm.categoryId = ''
+        },
+        // another brand: its models are the list now (another brand's go)
+        onLooseBrand(name) {
+            const b = this.catalog.find(x => x.name === name)
+            this.createLoose.key = b ? b.key : ''
+            this.createDefaults = { ...(this.createDefaults || {}), deviceBrand: name }
+            const mine = new Set(this.catalogModelsFor(name, '').map(m => m.toLowerCase()))
+            this.createForm.compatibleModels = this.createForm.compatibleModels.filter(m => mine.has(String(m).toLowerCase()))
+            this.followModels('create')
         },
         // Any other product for the model: the same dialog, the name started
         // ("MOTO G96 (XT…) Compatible "), the classification picked there —
@@ -1369,15 +1675,17 @@ export default {
         checkCreate() {
             const warn = text => { this.$message.warning(this.$tp(text)); return false }
             if (!this.createForm.name || this.createForm.name.trim().length < 5) return warn('Enter the item name')
+            if (this.createLoose && !this.createLoose.deviceBrand) return warn('Pick the brand')
             if (this.isOther) {
                 if (!this.createForm.classification) return warn('Pick the classification')
-                const start = String(((this.createRow && this.createRow.defaultNames) || {})[OTHER] || '').trim().toLowerCase()
+                const loosePart = this.createLoose && this.nameFollow.create.part
+                const start = String(this.createRow ? ((this.createRow.defaultNames || {})[OTHER] || '') : loosePart ? `${loosePart} Compatible` : '').trim().toLowerCase()
                 if (start && this.createForm.name.trim().toLowerCase() === start) return warn('Type what the product is after the model')
                 if (/[[\]]/.test(this.createForm.subClassification || '')) return warn('Sub classification can\'t contain [ or ]')
             }
             if (!/^\d{4,6}$/.test(String(this.createForm.sku || '').trim())) return warn('SKU must be a number')
             if (!this.createForm.compatibleModels.length) return warn('Pick every model this part fits')
-            if (!this.createRow || !this.createRow.categoryId) return warn('Link the model to a store category first')
+            if (!this.createCategoryId) return warn(this.createLoose ? 'Pick the store category' : 'Link the model to a store category first')
             if (this.variantMode && !this.checkVariants()) return false
             return true
         },
@@ -1490,7 +1798,7 @@ export default {
             this.createFiles = []
         },
         async submitCreate() {
-            if (!this.createRow || !this.createPart) return
+            if ((!this.createRow && !this.createLoose) || !this.createPart) return
             if (this.createDraftId) return this.submitDraft()
             if (!this.checkCreate()) return
             this.creating = true
@@ -1564,9 +1872,6 @@ export default {
             this.refresh()
         },
         // ── Drafts ─────────────────────────────────────────────────
-        partDrafts(g) {
-            return g.drafts || []
-        },
         partLabel(d) {
             if (d.part === OTHER) {
                 if (!d.classification) return this.$tp('Other product')
@@ -1576,8 +1881,9 @@ export default {
             return p ? this.$tp(p.label) : d.part
         },
         draftModelName(d) {
-            const row = this.rows.find(r => r._id === d.modelId)
-            return row ? (row.compatibleModel || row.model) : ''
+            const row = d.modelId ? this.rowById[d.modelId] : null
+            if (row) return row.compatibleModel || row.model
+            return (d.compatibleModels || []).join(' / ') || d.deviceBrand || ''
         },
         draftWhen(d) {
             const t = d.updatedAt ? new Date(d.updatedAt) : null
@@ -1586,12 +1892,15 @@ export default {
         },
         // the dialog's fields as sent (the same for a draft and a create)
         createFields() {
+            const loose = this.createLoose
             return {
-                modelId: this.createRow._id, part: this.createPart.key,
+                // a listed model; or none (2026-12-23): the brand and the store category picked
+                ...(loose ? { modelId: '', brand: loose.key || '', deviceBrand: loose.deviceBrand, categoryId: this.createForm.categoryId || '' } : { modelId: this.createRow._id }),
+                part: this.createPart.key,
                 // one line in Zoho: a pasted line break becomes a space
                 name: String(this.createForm.name || '').replace(/[\r\n]+/g, ' ').trim(), sku: String(this.createForm.sku || '').trim(),
                 quality: this.createForm.quality || '', rate: this.createForm.rate,
-                // the cost (Zoho's purchase price); the store category is the model's link (server side)
+                // the cost (Zoho's purchase price); a listed model's store category is its link (server side)
                 cost: this.createForm.cost == null ? null : this.createForm.cost,
                 compatibleModels: this.createForm.compatibleModels,
                 // only the lists given
@@ -1605,7 +1914,7 @@ export default {
         // Save the dialog as a draft (new or the one open). The photos go as
         // an order list: saved ones by id, new files by their index.
         async saveDraft({ keepOpen = false } = {}) {
-            if (!this.createRow || !this.createPart || this.draftSaving) return null
+            if ((!this.createRow && !this.createLoose) || !this.createPart || this.draftSaving) return null
             if (this.variantMode && this.createVariants.some(c => !String(c.name || '').trim() && c.files.length)) {
                 this.$message.warning(this.$tp('Name every variant that has photos'))
                 return null
@@ -1654,24 +1963,27 @@ export default {
                 this.load()
                 return
             }
-            const row = this.rows.find(x => x._id === d.modelId)
-            const part = row && (d.part === OTHER ? otherPart() : this.partsOf(row.brand).find(p => p.key === d.part))
-            if (!row || !part) { this.$message.error(this.$tp('Could not open the draft')); return }
-            this.openCreate(row, part)
+            // for a listed model, or made outside one (2026-12-23: the brand, models and category it was saved with)
+            const row = d.modelId ? this.rowById[d.modelId] : null
+            const part = d.part === OTHER ? otherPart() : row ? this.partsOf(row.brand).find(p => p.key === d.part) : null
+            if ((d.modelId && !row) || !part) { this.$message.error(this.$tp('Could not open the draft')); return }
+            if (row) this.openCreate(row, part)
+            else this.openCreateLoose({ deviceBrand: d.deviceBrand || '', key: d.brand || '', models: d.compatibleModels || [], categoryId: d.categoryId || '' })
             this.createDraftId = d._id
             this.appliedQuality = d.quality || ''
             this.createForm = {
-                name: d.name || (row.defaultNames || {})[part.key] || '',
+                name: d.name || (row ? (row.defaultNames || {})[part.key] || '' : ''),
                 sku: d.sku || '',
                 quality: d.quality || '',
                 rate: d.rate != null ? d.rate : this.placeholderRate,
                 cost: d.cost != null ? d.cost : undefined,
-                compatibleModels: (d.compatibleModels && d.compatibleModels.length) ? d.compatibleModels : [row.compatibleModel].filter(Boolean),
+                compatibleModels: (d.compatibleModels && d.compatibleModels.length) ? d.compatibleModels : row ? [row.compatibleModel].filter(Boolean) : [],
                 prices: { ...blankPrices(), ...(d.prices || {}) },
                 classification: d.classification || '',
-                subClassification: d.subClassification || ''
+                subClassification: d.subClassification || '',
+                categoryId: row ? '' : d.categoryId || ''
             }
-            this.nameFollow.create = { ...blankFollow(), part: this.modelsNamePart(row.brand, this.createForm.compatibleModels) }
+            this.nameFollow.create = { ...blankFollow(), part: this.modelsNamePart(this.createBrand, this.createForm.compatibleModels) }
             // the saved prices stand; a quality change re-prices them only while they are the formula's
             this.lastAuto = this.formulaPrices && !this.formulaOff ? { ...this.formulaPrices } : null
             // the photos: the product's, and each variant's in its row (Variants on when the draft has any)
@@ -1840,19 +2152,6 @@ export default {
             } finally {
                 this.modelSaving = false
             }
-        },
-        async hideModel(row) {
-            try {
-                await this.$confirm(this.$tp('Hide {model} from this list? Nothing is deleted in Zoho.', { model: row.compatibleModel }), this.$tp('Hide this model'),
-                    { type: 'warning', confirmButtonText: this.$tp('Hide'), cancelButtonText: this.$tp('Keep') })
-            } catch (e) { return }
-            try {
-                const r = await updateNewProductModel(row._id, { active: false })
-                if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
-                this.load()
-            } catch (e) {
-                this.$message.error(this.msg(e, this.$tp('Failed to save the model')))
-            }
         }
     }
 }
@@ -1861,85 +2160,102 @@ export default {
 <style lang="scss" scoped>
 @import './productDialog.scss';
 
-.spn-page { display: flex; height: calc(100vh - 84px); overflow: hidden; }
-.spn-main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 12px 16px 8px; background: #fff; }
-/* tree */
-.spn-node { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
-.spn-node.is-brand .spn-node-label { font-weight: 600; color: #303133; }
-.spn-node-icon { flex-shrink: 0; }
-.spn-node-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.spn-node-count { flex-shrink: 0; margin-left: 8px; font-size: 11px; color: #909399; font-variant-numeric: tabular-nums; }
-.spn-node-miss { font-style: normal; color: #e6a23c; margin-right: 6px; i { margin-right: 1px; } }
-.spn-node-warn { color: #e6a23c; flex-shrink: 0; }
-.spn-node-ok { color: #67c23a; flex-shrink: 0; }
-.spn-node-draft { color: #409eff; flex-shrink: 0; }
+/* the page: one white card, laid out like the Listing Widget (2026-12-23) */
+.spn-page { padding: 12px 16px 24px; background: #f5f7fa; min-height: calc(100vh - 84px); }
+.lw-card { background: #fff; border: 1px solid #ebeef5; border-radius: 12px; padding: 16px 20px 20px; }
+.lw-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
+    .el-button + .el-button { margin-left: 0; } }
+.lw-title { flex: 1 1 auto; margin: 0; font-size: 20px; font-weight: 700; color: #1f2937; }
+.lw-search { position: relative; flex: 0 1 360px; min-width: 220px;
+    input { width: 100%; height: 36px; border: 1px solid #dcdfe6; border-radius: 10px; padding: 0 34px 0 36px; font: inherit; font-size: 13px; color: #303133; background: #fff; outline: none;
+        &:focus { border-color: #409eff; box-shadow: 0 0 0 3px rgba(64, 158, 255, .15); }
+        &::-webkit-search-cancel-button { display: none; } } }
+.lw-search-ico { position: absolute; left: 12px; top: 10px; font-size: 15px; color: #909399; }
+.lw-search-clear { position: absolute; right: 4px; top: 4px; width: 28px; height: 28px; border: 0; border-radius: 6px; background: none; color: #909399; cursor: pointer;
+    &:hover { background: #f5f7fa; color: #303133; } }
+.lw-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 20px; margin-bottom: 12px; font-size: 13px; color: #909399;
+    button { border: 0; background: none; padding: 0; font: inherit; color: #409eff; cursor: pointer; &:hover { text-decoration: underline; } } }
+.lw-sep { opacity: .6; }
+.lw-here { color: #303133; font-weight: 600; }
+.lw-body { min-height: 240px; }
+.lw-grid { display: grid; gap: 10px; }
+/* all brands */
+.lw-tiles { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+.lw-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 14px; border: 1px solid #e5e7eb; border-radius: 12px; background: #fff;
+    text-align: left; font: inherit; color: inherit; cursor: pointer; transition: border-color .15s, box-shadow .15s;
+    &:hover { border-color: #409eff; box-shadow: 0 2px 10px rgba(0, 0, 0, .06); }
+    .n { font-size: 15px; font-weight: 700; color: #1f2937; }
+    .c { font-size: 12px; color: #6b7280; } }
+.lw-tile-icon { margin-bottom: 6px; }
+/* a side group (阿姨): a folder badge the size of a brand one */
+.lw-group-icon { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: #fdf6ec; color: #e6a23c; font-size: 14px;
+    &.is-big { width: 28px; height: 28px; font-size: 17px; } }
+.lw-tile-group { border-style: dashed; }
+/* chips (series, classifications, types) */
+.lw-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.lw-chip { border: 1px solid #e5e7eb; border-radius: 999px; background: #fff; padding: 6px 12px; font: inherit; font-size: 13px; line-height: 1.2; color: #303133; white-space: nowrap; cursor: pointer;
+    &:hover { border-color: #409eff; }
+    &[aria-pressed='true'] { background: #409eff; border-color: #409eff; color: #fff; }
+    .k { margin-left: 4px; font-size: 12px; opacity: .7; }
+    i { margin-right: 3px; } }
+.lw-small .lw-chip { padding: 4px 10px; font-size: 12px; }
+/* a brand / series: the filter bar and the model tiles */
+.lw-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.lw-filter { width: 240px; max-width: 100%; height: 32px; border: 1px solid #dcdfe6; border-radius: 8px; padding: 0 10px; font: inherit; font-size: 13px; outline: none;
+    &:focus { border-color: #409eff; } }
+.lw-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 12px; color: #606266; }
+.lw-dot { color: #c0c4cc; }
+.lw-models { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.lw-model { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; padding: 10px 12px; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff;
+    text-align: left; font: inherit; color: inherit; cursor: pointer; transition: border-color .15s, box-shadow .15s;
+    &:hover { border-color: #409eff; box-shadow: 0 2px 8px rgba(0, 0, 0, .05); }
+    .n { font-size: 14px; font-weight: 600; line-height: 1.3; color: #1f2937; }
+    .c { max-width: 100%; font-size: 11px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }
+.lw-model-brand { font-size: 11px; color: #909399; }
+.lw-model-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+/* a model: its head and the part cards */
+.lw-mhead { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 8px;
+    .el-button + .el-button { margin-left: 0; } }
+.lw-mhead-text { flex: 1 1 260px; min-width: 0; }
+.lw-mtitle { font-size: 18px; font-weight: 700; line-height: 1.3; color: #1f2937; }
+.lw-count { margin-left: 8px; font-size: 12px; font-weight: 400; color: #909399; }
+.lw-msub { font-size: 12px; color: #909399; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lw-cards { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); min-height: 80px; }
+.lw-pcard { display: flex; flex-direction: column; overflow: hidden; padding: 0; border: 1px solid #e5e7eb; border-radius: 12px; background: #fff;
+    text-align: left; font: inherit; color: inherit; transition: border-color .15s, box-shadow .15s;
+    &.is-click { cursor: pointer; &:hover { border-color: #409eff; box-shadow: 0 4px 14px rgba(0, 0, 0, .08); } }
+    &:focus-visible { outline: 2px solid #409eff; outline-offset: 2px; }
+    &.is-archived { opacity: .7; } }
+.lw-pic { display: flex; align-items: center; justify-content: center; aspect-ratio: 1 / 1; overflow: hidden; background: #f3f4f6;
+    img { display: block; width: 100%; height: 100%; object-fit: contain; background: #fff; }
+    i { font-size: 40px; color: #c4c9d1; } }
+.lw-info { flex: 1; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 12px; }
+.lw-name { font-size: 13px; font-weight: 600; line-height: 1.4; color: #1f2937; overflow-wrap: anywhere; }
+.lw-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; margin-top: auto; font-size: 11px; color: #6b7280; }
+.lw-sku { color: #606266; text-decoration: none; font-variant-numeric: tabular-nums; &:hover { color: #409eff; text-decoration: underline; } }
+.lw-tag { padding: 1px 6px; border-radius: 4px; background: #f3f4f6; color: #303133;
+    &.is-new { background: #f0f9eb; color: #529b2e; }
+    &.is-arch { background: #f4f4f5; color: #909399; } }
+.lw-fits { color: #909399; cursor: default; }
+.lw-view { margin-left: auto; font-weight: 600; color: #409eff; white-space: nowrap; }
+.lw-fitlinks { display: flex; flex-wrap: wrap; gap: 4px;
+    button { padding: 0 7px; border: 1px solid #d9ecff; border-radius: 10px; background: #ecf5ff; font: inherit; font-size: 11px; line-height: 18px; color: #409eff; cursor: pointer;
+        &:hover { border-color: #409eff; } } }
+/* "make one" cards and drafts */
+.lw-make { border: 1px dashed #a0cfff; background: #f8fbff; cursor: pointer;
+    .lw-pic { background: transparent; i { font-size: 34px; color: #409eff; } }
+    &:hover { border-color: #409eff; background: #ecf5ff; } }
+.lw-draft { border-style: dashed; border-color: #a0cfff; background: #f8fbff; .lw-pic i { color: #a0cfff; } }
+.lw-dim { font-size: 11px; line-height: 1.4; color: #909399; }
+.lw-section { margin: 14px 0 8px; font-size: 13px; font-weight: 600; color: #6b7280; &:first-child { margin-top: 0; } }
+.lw-msg { padding: 40px 16px; text-align: center; font-size: 13px; color: #909399;
+    &.is-small { padding: 14px 8px; }
+    .el-button { margin-top: 10px; } }
 /* drafts */
 .spn-draft-tag { display: inline-block; padding: 0 7px; border-radius: 10px; font-size: 11px; font-weight: normal; color: #409eff; background: #ecf5ff; border: 1px dashed #a0cfff; vertical-align: middle; }
-.spn-draft { cursor: pointer; background: #f8fbff; border-top: 1px dashed #c6e2ff; &:hover { background: #ecf5ff; } }
-.spn-draft .spn-thumb i { color: #a0cfff; }
 .spn-dl-n { margin-left: 2px; color: #409eff; }
 .spn-dl-del { color: #c0c4cc; &:hover, &:focus { color: #f56c6c; } }
-/* head */
-.spn-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.spn-head-icon { flex-shrink: 0; }
-.spn-head-text { flex: 1; min-width: 0; }
-.spn-title { font-size: 18px; font-weight: 600; color: #303133; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.spn-count { margin-left: 10px; font-size: 12px; font-weight: 400; color: #909399; }
-.spn-sub { font-size: 12px; color: #909399; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.spn-head .el-button + .el-button { margin-left: 0; }
-.spn-body { flex: 1; min-height: 0; overflow: auto; padding-bottom: 8px; }
-/* a model */
 .spn-note { font-size: 12px; color: #e6a23c; margin-bottom: 8px; }
-.spn-alert { margin-bottom: 12px; }
-/* masonry: columns side by side, each card into the shortest (groupColumns) */
-.spn-groups { display: flex; align-items: flex-start; gap: 12px; min-height: 120px; }
-.spn-mcol { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
-.spn-group { border: 1px solid #ebeef5; border-radius: 8px; background: #fff; overflow: hidden; }
-.spn-group.is-missing { border-color: #f5dab1; background: #fffcf6; }
-.spn-group-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #fafafa; border-bottom: 1px solid #ebeef5; }
-.spn-group.is-missing .spn-group-head { background: #fdf6ec; border-bottom-color: #f5dab1; }
-.spn-group-title { font-size: 13px; font-weight: 600; color: #303133; }
-.spn-group-count { font-size: 11px; color: #909399; padding: 0 7px; border-radius: 9px; background: #f0f2f5; font-variant-numeric: tabular-nums; }
-.spn-req { font-size: 11px; i { margin-right: 2px; } &.ok { color: #67c23a; } &.miss { color: #e6a23c; font-weight: 600; } }
-.spn-spacer { flex: 1; }
-.spn-none { padding: 14px 12px; font-size: 12px; color: #b88230; }
-.spn-item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid #f2f3f5; &:last-child { border-bottom: 0; } }
-.spn-thumb { width: 40px; height: 40px; flex-shrink: 0; border-radius: 4px; background: #f5f7fa; display: flex; align-items: center; justify-content: center; overflow: hidden;
-    img { max-width: 100%; max-height: 100%; object-fit: contain; } i { color: #c0c4cc; font-size: 18px; } }
-.spn-item-main { flex: 1; min-width: 0; }
-.spn-item-name { font-size: 12px; color: #303133; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.spn-item-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; margin-top: 3px; font-size: 11px; }
-.spn-link { color: #409eff; text-decoration: none; font-weight: 600; font-variant-numeric: tabular-nums; &:hover { text-decoration: underline; } }
-.spn-type { padding: 0 7px; border-radius: 10px; color: #606266; background: #f4f4f5; border: 1px solid #e9e9eb; white-space: nowrap; }
-.spn-fits { color: #909399; cursor: default; }
-.spn-fits-btn { padding: 0 !important; flex-shrink: 0; }
-.spn-edit-body { min-height: 120px; }
-.spn-good { color: #67c23a; }
-.spn-warn { color: #e6a23c; }
-/* a brand / series: tiles */
-.spn-pickview { min-height: 200px; }
-.spn-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: #606266; margin-bottom: 12px; }
-.spn-pick-hint { font-size: 12px; color: #909399; margin-bottom: 8px; }
-.spn-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
-.spn-tile { border: 1px solid #ebeef5; border-radius: 8px; padding: 12px 14px; background: #fff; cursor: pointer; display: flex; flex-direction: column; gap: 6px;
-    transition: border-color .15s, box-shadow .15s;
-    &:hover { border-color: #c6e2ff; box-shadow: 0 2px 10px rgba(0, 0, 0, .07); }
-    &.is-missing { border-left: 3px solid #e6a23c; } }
-.spn-tile-title { font-size: 14px; font-weight: 600; color: #303133; line-height: 1.3; i { margin-right: 2px; } }
-.spn-tile-sub { font-size: 11px; color: #909399; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.spn-bar { height: 4px; border-radius: 2px; background: #fdf6ec; overflow: hidden; span { display: block; height: 100%; background: #67c23a; } }
-.spn-tile-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 2px 6px; font-size: 11px; white-space: nowrap; i { margin-right: 2px; } }
-.spn-tile-done { color: #909399; white-space: nowrap; }
-.spn-tile-parts { display: flex; flex-wrap: wrap; gap: 4px; }
-.spn-part { font-size: 11px; padding: 1px 7px; border-radius: 10px; border: 1px solid; white-space: nowrap; i { margin-right: 1px; }
-    &.ok { color: #67c23a; border-color: #c2e7b0; background: #f0f9eb; }
-    &.miss { color: #e6a23c; border-color: #f5dab1; background: #fdf6ec; } }
-.spn-none-here { text-align: center; color: #909399; padding: 40px 0; }
-.spn-dot { color: #c0c4cc; }
-.spn-ok { color: #67c23a; }
-.spn-miss { color: #f56c6c; }
-.spn-partcount { padding: 1px 8px; border-radius: 10px; background: #f4f4f5; color: #606266; }
-.spn-model { color: #303133; font-weight: 500; line-height: 1.3; i { margin-right: 2px; } }
 .spn-dim { font-size: 11px; color: #909399; line-height: 1.4; }
 /* dialogs */
 .spn-dlg-head { font-size: 15px; font-weight: 600; color: #303133; i { color: #409eff; margin-right: 4px; } }
@@ -1948,10 +2264,8 @@ export default {
 /* the model's linked store category (2026-10-16): on the model, its tile, the create dialog */
 .spn-cat-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #303133; }
 .spn-catline { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 12px; color: #606266;
-    i { color: #409eff; } .el-button { padding: 0; }
-    &.is-unlinked { color: #e6a23c; i { color: #e6a23c; } } }
+    i { color: #409eff; } .el-button { padding: 0; } }
 .spn-catline-label { white-space: nowrap; }
-.spn-catline-none { color: #e6a23c; }
 .spn-tile-cat { font-size: 11px; color: #909399; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     i { color: #409eff; } &.is-unlinked { color: #e6a23c; i { color: #e6a23c; } } }
 .spn-cat-linked { display: flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 32px; border: 1px solid #dcdfe6; border-radius: 7px; background: #f5f7fa; font-size: 13px;
@@ -1965,8 +2279,11 @@ export default {
 .spn-cfoot .el-button + .el-button { margin-left: 0; }
 
 @media (max-width: 767px) {
-    .spn-main { padding: 8px 10px 4px; }
-    .spn-head { flex-wrap: wrap; }
+    .spn-page { padding: 8px; }
+    .lw-card { padding: 12px; }
+    .lw-search { flex: 1 1 100%; }
+    .lw-tiles, .lw-models, .lw-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .lw-scroll { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
 }
 </style>
 

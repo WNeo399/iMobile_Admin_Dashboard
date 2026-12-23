@@ -273,6 +273,8 @@ export const variantSwatch = name => {
     const word = String(name || '').toLowerCase().split(/[^a-z]+/).reverse().find(w => SWATCHES.has(w))
     return word ? SWATCHES.get(word) : ''
 }
+// the network(s) a model name says ("4g", "5g", "4g,5g"), "" for none
+const netOf = s => [...new Set((String(s || '').toLowerCase().match(/\b[45]g\b/g) || []))].sort().join(',')
 // The model part of a name for a Compatible Model list, from Listing's brands
 // and models (GET /new-products, or /new-products/edit-context): each model the
 // way the page names it — the first in full ("Samsung Galaxy S24 (S921)"), the
@@ -287,7 +289,9 @@ export function modelsNamePartFor(brands, rows, brand, models) {
         let row = own.find(r => r.compatibleModel === cm)
         if (!row) {
             const k = fitKey(cm)
-            const hits = k ? own.filter(r => [r.compatibleModel, r.model, ...(r.aliases || [])].some(x => fitKey(x) === k)) : []
+            // the same phone — not when both names say a network and they differ ("A18 5G" is not the "A18 4G", 2026-12-23)
+            const net = netOf(cm)
+            const hits = k ? own.filter(r => [r.compatibleModel, r.model, ...(r.aliases || [])].some(x => fitKey(x) === k) && !(net && netOf(r.compatibleModel) && netOf(r.compatibleModel) !== net)) : []
             if (hits.length === 1) row = hits[0]
         }
         if (row) return i === 0 ? row.nameModel.full : row.nameModel.short

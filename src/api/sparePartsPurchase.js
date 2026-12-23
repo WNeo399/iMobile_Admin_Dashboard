@@ -169,6 +169,19 @@ export function newProductModelOptions(brand, series) {
 export function newProductModelItems(id) {
   return request({ url: `${BASE}/new-products/models/${id}/items`, method: 'get' })
 }
+// Listing's search box (2026-12-23): the page's parts by name, SKU or model words
+export function searchNewProducts(q) {
+  return request({ url: `${BASE}/new-products/search`, method: 'get', params: { q } })
+}
+// Listing's brands and models, like the Listing Widget (2026-12-23): every
+// Device Brand › Series › Compatible Model the register's parts carry; and one
+// model's items ({ brand, model, listingId })
+export function newProductCatalog(fresh) {
+  return request({ url: `${BASE}/new-products/catalog`, method: 'get', params: fresh ? { fresh: 1 } : {} })
+}
+export function newProductCatalogItems(params) {
+  return request({ url: `${BASE}/new-products/catalog/items`, method: 'get', params })
+}
 // A New Product line on the Purchase Order page → a Zoho item: the dialog's
 // pick lists (?brand= adds that brand's series and models), and the create
 // (FormData: fields, JSON lists, photo order + new photos)
