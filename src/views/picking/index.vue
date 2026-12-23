@@ -961,7 +961,7 @@ export default {
             }
         },
         // a line for an item that is not on the order (2026-12-17): ordered 0,
-        // shown like a short line, never deducted in Zoho
+        // shown like a short line; an InFlow pick deducts it in Zoho (2026-12-22)
         extraLine(x) {
             const sku = x.sku || ''
             return {
