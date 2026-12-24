@@ -59,6 +59,8 @@
             <el-table-column :label="$tp('Status')" width="190">
                 <template slot-scope="s">
                     <el-tag size="mini" :type="statusOf(s.row).type" :title="s.row.discardNote || ''">{{ statusOf(s.row).label }}</el-tag>
+                    <!-- one record per order (2026-12-24): picked again on this record -->
+                    <el-tag v-if="submitCount(s.row) > 1" size="mini" effect="plain" class="pr-zoho">{{ $tp('Picked {n} times', { n: submitCount(s.row) }) }}</el-tag>
                     <!-- items scanned that are not on the order (2026-12-17) -->
                     <el-tag v-if="s.row.totals && s.row.totals.over" size="mini" type="warning" effect="plain" class="pr-zoho">{{ $tp('{n} more than ordered', { n: s.row.totals.over }) }}</el-tag>
                     <el-tag v-if="s.row.totals && s.row.totals.extra" size="mini" type="warning" effect="plain" class="pr-zoho">{{ $tp('{n} not on order', { n: s.row.totals.extra }) }}</el-tag>
@@ -83,6 +85,7 @@
                     <span v-if="detail.status === 'picking' && detail.progressAt"><b>{{ $tp('Last scan saved') }}:</b> {{ fmt(detail.progressAt, true) }}</span>
                     <span v-if="detail.status === 'picking' && detail.heldAt"><b>{{ $tp('On hold') }}:</b> {{ fmt(detail.heldAt, true) }}</span>
                     <span v-for="(h, i) in detail.handovers || []" :key="'h' + i"><b>{{ $tp('Handed over') }}:</b> {{ h.from }} → {{ h.to }}, {{ fmt(h.at, true) }}</span>
+                    <span v-if="detail.status === 'picking' && detail.reopen"><b>{{ $tp('Picking again') }}:</b> {{ $tp('pick {n} · last submitted by {by} at {t}', { n: detail.reopen.n, by: detail.reopen.prevPicker, t: fmt(detail.reopen.prevSubmittedAt, true) }) }}</span>
                     <span v-if="detail.status === 'discarded'"><b>{{ $tp('Discarded') }}:</b> {{ fmt(detail.discardedAt, true) }}<template v-if="detail.discardNote"> — {{ detail.discardNote }}</template></span>
                     <el-button v-if="detail.status === 'picking' && canRelease" size="mini" icon="el-icon-unlock" :loading="releasing === detail._id" @click="release(detail)">{{ $tp('Release') }}</el-button>
                     <span><b>{{ $tp('Time taken') }}:</b> {{ duration(took(detail)) }}</span>
@@ -117,6 +120,19 @@
                         </template>
                     </el-table-column>
                 </el-table>
+                <!-- every submit of this record (2026-12-24): who, when, what changed -->
+                <div v-if="submitCount(detail) > 1 || (detail.repickDrops || []).length" class="pr-zbox">
+                    <div class="pr-zhead"><b>{{ $tp('Picks of this order') }}</b></div>
+                    <div v-for="p in detail.submits || []" :key="'p' + p.n" class="pr-sub">
+                        <b>#{{ p.n }}</b> {{ fmt(p.at, true) }} · {{ p.by }} · {{ duration(p.durationSec) }}
+                        <template v-if="p.totals"> · {{ $tp('{p} of {t} picked', { p: p.totals.picked, t: p.totals.ordered }) }}</template>
+                        <span v-for="(x, i) in p.changes || []" :key="i" class="pr-zitem pr-tap">{{ x.sku || x.name }} {{ x.from }} → {{ x.to }}<template v-if="x.orderedTo != null"> ({{ $tp('ordered {a} → {b}', { a: x.orderedFrom, b: x.orderedTo }) }})</template></span>
+                        <span v-if="p.n > 1 && !(p.changes || []).length" class="pr-tap">{{ $tp('nothing changed') }}</span>
+                    </div>
+                    <div v-for="(x, i) in detail.repickDrops || []" :key="'x' + i" class="pr-sub pr-tap">
+                        {{ $tp('Picked again by {by} at {t}, not submitted', { by: x.picker, t: fmt(x.at, true) }) }} — {{ x.note }}
+                    </div>
+                </div>
                 <!-- InFlow picks deduct the picked stock in Zoho (2026-12-17) -->
                 <div v-if="detail.source === 'inflow' && detail.status === 'submitted'" class="pr-zbox">
                     <div class="pr-zhead">
@@ -133,9 +149,21 @@
                         </el-button>
                     </div>
                     <div v-if="detail.zohoAdjustment && detail.zohoAdjustment.error" class="pr-zerr">{{ detail.zohoAdjustment.error }}</div>
+                    <div v-if="detail.zohoAdjustment && (detail.zohoAdjustment.returned || []).length" class="pr-zlines">
+                        {{ $tp('Added back') }}:
+                        <span v-for="(l, i) in detail.zohoAdjustment.returned" :key="'r' + i" class="pr-zitem">{{ l.sku || l.name }} +{{ l.qty }}</span>
+                    </div>
                     <div v-if="detail.zohoAdjustment && (detail.zohoAdjustment.skipped || []).length" class="pr-zlines">
                         {{ $tp('Not deducted') }}:
                         <span v-for="(l, i) in detail.zohoAdjustment.skipped" :key="'s' + i" class="pr-zitem pr-tap">{{ l.sku || l.name }} ×{{ l.qty }} — {{ $tp(l.why) }}</span>
+                    </div>
+                    <!-- the earlier submits' adjustments (2026-12-24) -->
+                    <div v-for="(a, i) in detail.zohoAdjustments || []" :key="'a' + i" class="pr-zlines pr-tap">
+                        {{ $tp('Earlier') }}:
+                        <a v-if="a.id" :href="zohoUrl('inventory/adjustments', a.id)" target="_blank" rel="noopener" class="pr-link">{{ a.number || a.id }}</a>
+                        <span v-else>{{ a.status }}</span>
+                        · {{ fmt(a.at, true) }}
+                        <template v-if="a.status === 'done'"> · {{ $tp('deducted {n}', { n: unitsOf(a.lines) }) }}<template v-if="unitsOf(a.returned)">, {{ $tp('added back {n}', { n: unitsOf(a.returned) }) }}</template></template>
                     </div>
                 </div>
                 <div v-else class="pr-muted">{{ $tp('Record only — nothing was changed in Zoho or InFlow') }}</div>
@@ -217,6 +245,7 @@ export default {
         // status: submitted); an unfinished pick over 12 h old is stale
         statusOf(r) {
             if (r.status === 'picking' && r.heldAt) return { label: this.$tp('On hold'), type: 'warning' }
+            if (r.status === 'picking' && r.reopen) return { label: this.$tp('Picking again'), type: '' }
             if (r.status === 'picking') {
                 const old = Date.now() - new Date(r.startedAt).getTime() > 12 * 3600 * 1000
                 return old ? { label: this.$tp('Not submitted'), type: 'info' } : { label: this.$tp('Picking now'), type: '' }
@@ -230,10 +259,21 @@ export default {
             const a = r && r.source === 'inflow' && r.status === 'submitted' && r.zohoAdjustment
             if (!a) return null
             const unlinked = (a.skipped || []).filter(s => !['Already deducted by an earlier pick', 'Not on the order', 'More than ordered'].includes(s.why)).length
-            if (a.status === 'done') return { type: unlinked ? 'warning' : 'success', label: this.$tp('Zoho deducted'), title: unlinked ? this.$tp('{n} lines not in Zoho', { n: unlinked }) : '' }
+            if (a.status === 'done') {
+                const back = (a.returned || []).length
+                const label = back && !(a.lines || []).length ? this.$tp('Zoho added back') : back ? this.$tp('Zoho deducted + added back') : this.$tp('Zoho deducted')
+                return { type: unlinked ? 'warning' : 'success', label, title: unlinked ? this.$tp('{n} lines not in Zoho', { n: unlinked }) : '' }
+            }
             if (a.status === 'skipped') return { type: 'info', label: this.$tp('Zoho: nothing to deduct'), title: unlinked ? this.$tp('{n} lines not in Zoho', { n: unlinked }) : '' }
             if (a.status === 'failed') return { type: 'danger', label: this.$tp('Zoho failed'), title: a.error || '' }
             return { type: 'warning', label: this.$tp('Zoho pending'), title: '' }
+        },
+        // times the record was submitted (records from before 2026-12-24: once)
+        submitCount(r) {
+            return r && r.status !== 'discarded' ? Math.max(r.status === 'picking' && !r.reopen ? 0 : 1, (r.submits || []).length) : 0
+        },
+        unitsOf(lines) {
+            return (lines || []).reduce((n, l) => n + (Number(l.qty) || 0), 0)
         },
         // failed, or pending for over 10 minutes (the server checks too)
         canRetry(r) {
@@ -297,7 +337,10 @@ export default {
         },
         // free an order locked by an open pick; that picker can't submit it any more
         release(row) {
-            this.$confirm(this.$tp('Release {no}? {by} is picking it — their pick will be discarded and anyone can pick the order', { no: row.orderNumber, by: row.picker }),
+            const text = row.reopen
+                ? this.$tp('Release {no}? {by} is picking it again — the changes are dropped and it goes back to the pick submitted at {t}', { no: row.orderNumber, by: row.picker, t: this.fmt(row.reopen.prevSubmittedAt) })
+                : this.$tp('Release {no}? {by} is picking it — their pick will be discarded and anyone can pick the order', { no: row.orderNumber, by: row.picker })
+            this.$confirm(text,
                 this.$tp('Release'), { type: 'warning' })
                 .then(async() => {
                     this.releasing = row._id
@@ -336,6 +379,8 @@ export default {
 .pr-zerr { color: #f56c6c; }
 .pr-zlines { color: #606266; }
 .pr-zitem { display: inline-block; margin-right: 12px; }
+.pr-sub { color: #606266; }
+.pr-sub .pr-zitem { margin-left: 10px; margin-right: 0; }
 .pr-link { color: #1890ff; }
 .pr-link:hover { text-decoration: underline; }
 </style>

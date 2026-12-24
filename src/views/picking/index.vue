@@ -81,6 +81,7 @@
                             <span>
                                 <b>{{ u.orderNumber }}</b> <span :class="['pk-src', u.source]">{{ u.source === 'zoho' ? 'Zoho' : 'InFlow' }}</span>
                                 <span v-if="u.heldAt" class="pk-held">{{ $tp('On hold') }}</span>
+                                <span v-if="u.reopen" class="pk-held">{{ $tp('Picking again') }}</span>
                             </span>
                             <b>{{ u.totals.picked }} / {{ u.totals.ordered }}</b>
                         </div>
@@ -135,6 +136,10 @@
                     </div>
                     <div class="pk-progress"><span :style="{ width: progress + '%' }" /></div>
                     <div class="pk-muted pk-ellipsis"><template v-if="order.customer">{{ order.customer }} · </template>{{ $tp('Started {t}', { t: time(startedAt) }) }}</div>
+                </div>
+                <!-- picked again (2026-12-24): the submitted record, its counts filled in -->
+                <div v-if="again" class="pk-again">
+                    <i class="el-icon-refresh-right" /> {{ $tp('Pick {n} of this order — last submitted by {by} at {t}', { n: again.n, by: again.prevPicker, t: dateTime(again.prevSubmittedAt) }) }}
                 </div>
                 <div v-if="previous.length" class="pk-warn pk-prev">
                     <i class="el-icon-warning-outline" /> {{ $tp('Already picked by {by} at {t}', { by: previous[0].picker, t: dateTime(previous[0].submittedAt) }) }}
@@ -249,6 +254,13 @@
                 </p>
                 <p v-if="done.totals.over" class="pk-warn">{{ $tp('{n} more than ordered', { n: done.totals.over }) }}</p>
                 <p v-if="done.totals.extra" class="pk-warn">{{ $tp('{n} not on order', { n: done.totals.extra }) }}</p>
+                <!-- picked again (2026-12-24): the same record — which pick, what changed -->
+                <div v-if="doneChanges" class="pk-changes">
+                    <p class="pk-muted">{{ $tp('Pick {n} of this order', { n: doneChanges.n }) }}<template v-if="!doneChanges.list.length"> · {{ $tp('nothing changed') }}</template></p>
+                    <div v-for="(x, i) in doneChanges.list" :key="i" class="pk-change">
+                        <b>{{ x.sku || x.name }}</b> {{ x.from }} → {{ x.to }}<template v-if="x.orderedTo != null"> · {{ $tp('ordered {a} → {b}', { a: x.orderedFrom, b: x.orderedTo }) }}</template>
+                    </div>
+                </div>
                 <!-- InFlow: the picked stock leaves Zoho too (2026-12-17) -->
                 <p v-if="doneZoho" :class="['pk-zoho', doneZoho.cls]"><i :class="doneZoho.icon" /> {{ doneZoho.text }}</p>
                 <button type="button" class="pk-btn pk-primary" @click.stop="reset">{{ $tp('Next order') }}</button>
@@ -412,6 +424,8 @@ export default {
             inProgress: [],
             reasons: DEFAULT_REASONS,
             startedAt: null,
+            // picked again (2026-12-24): { n, prevPicker, prevSubmittedAt } of the record
+            again: null,
             clientId: '',
             lastHit: '',
             shortFor: null,
@@ -443,11 +457,23 @@ export default {
             const extra = unlinked ? ' · ' + this.$tp('{n} lines not in Zoho', { n: unlinked }) : ''
             if (a.status === 'done') {
                 const units = (a.lines || []).reduce((n, l) => n + l.qty, 0)
-                return { cls: unlinked ? 'pk-warn' : 'pk-ok', icon: 'el-icon-check', text: this.$tp('Zoho stock deducted: {n} units', { n: units }) + extra }
+                // a re-submit adds back what is no longer picked (2026-12-24)
+                const back = (a.returned || []).reduce((n, l) => n + l.qty, 0)
+                const parts = []
+                if (units || !back) parts.push(this.$tp('Zoho stock deducted: {n} units', { n: units }))
+                if (back) parts.push(this.$tp('Zoho stock added back: {n} units', { n: back }))
+                return { cls: unlinked ? 'pk-warn' : 'pk-ok', icon: 'el-icon-check', text: parts.join(' · ') + extra }
             }
             if (a.status === 'skipped') return { cls: unlinked ? 'pk-warn' : 'pk-muted', icon: 'el-icon-info', text: this.$tp('Nothing to deduct in Zoho') + extra }
             if (a.status === 'failed') return { cls: 'pk-zoho-err', icon: 'el-icon-warning', text: this.$tp('Zoho stock NOT deducted — a supervisor can retry in Pick Records') }
             return { cls: 'pk-warn', icon: 'el-icon-loading', text: this.$tp('Zoho stock is still being deducted — see Pick Records') }
+        },
+        // a re-submit (2026-12-24): which pick of the order, and what changed
+        doneChanges() {
+            const subs = (this.done && this.done.submits) || []
+            const last = subs[subs.length - 1]
+            if (!last || subs.length < 2) return null
+            return { n: last.n || subs.length, list: last.changes || [] }
         },
         lockedByOther() {
             const o = this.status && this.status.open
@@ -771,7 +797,8 @@ export default {
             if (!st) return
             const go = () => this.open({ source: st.order.source, id: st.order.id, number: st.order.number, customer: st.order.customer })
             if (!st.lastPick) { go(); return }
-            this.$confirm(this.$tp('{no} was already picked by {by} — pick it again?', { no: st.order.number, by: st.lastPick.picker }), this.$tp('Pick again'), { type: 'warning', customClass: 'pk-msgbox' })
+            // the same record is picked again with its counts (2026-12-24)
+            this.$confirm(this.$tp('{no} was already picked by {by} — pick it again? Its counts are filled in: scan only what changed', { no: st.order.number, by: st.lastPick.picker }), this.$tp('Pick again'), { type: 'warning', customClass: 'pk-msgbox' })
                 .then(go).catch(() => {})
         },
         // opts.carryOn: tapped on an unfinished pick — carry on without asking
@@ -790,7 +817,9 @@ export default {
             try {
                 // the pick record starts here, on the server's clock (2026-12-16)
                 let clientId = newId()
-                let r = await startPick({ clientId, source: c.source, id: c.id })
+                // reopen (2026-12-24): an order already submitted is picked again on
+                // its own record, not a new one
+                let r = await startPick({ clientId, source: c.source, id: c.id, reopen: true })
                 // someone else has it open: locked — show who, nothing is created
                 if (r.locked) { await this.lockedAnswer(c, r); return }
                 // a colleague's pick on hold (or idle past the lock): carry it on
@@ -798,7 +827,7 @@ export default {
                 if (r.held) {
                     const take = await this.askTakeOver(r)
                     if (take === null) { this.reset(); return }
-                    r = await startPick({ clientId, source: c.source, id: c.id, ...(take ? { takeOver: r.held._id } : { fresh: true }) })
+                    r = await startPick({ clientId, source: c.source, id: c.id, reopen: true, ...(take ? { takeOver: r.held._id } : { fresh: true }) })
                     if (r.locked) { await this.lockedAnswer(c, r); return }
                     if (r.held) { beep(false); this.say(this.$tp('Someone else just opened this pick — try again'), 'err'); this.reset(); return }
                 }
@@ -813,10 +842,19 @@ export default {
                         clientId = carried.clientId
                     } else {
                         clientId = newId()
-                        r = await startPick({ clientId, source: c.source, id: c.id, fresh: true })
+                        r = await startPick({ clientId, source: c.source, id: c.id, fresh: true, reopen: true })
                         if (r.locked) { await this.lockedAnswer(c, r); return }
                     }
                 }
+                // picked again (2026-12-24): the submitted record, with its counts
+                const again = r.reopened || null
+                if (again) {
+                    carried = again
+                    clientId = again.clientId
+                }
+                this.again = again
+                    ? { n: again.n, prevPicker: again.prevPicker, prevSubmittedAt: again.prevSubmittedAt }
+                    : (carried && carried.again) || null
                 this.order = r.order
                 this.previous = r.previousPicks || []
                 this.inProgress = r.inProgress || []
@@ -844,17 +882,35 @@ export default {
                 beep(true)
                 const msg = r.takenOver
                     ? this.$tp('Carried on the pick of {by} — {p} of {t} picked', { by: r.takenOver.from, p: this.pickedUnits, t: this.orderedUnits })
-                    : carried
+                    : again
+                        ? this.$tp('Picking again — {p} of {t} already picked: scan only what changed', { p: this.pickedUnits, t: this.orderedUnits })
+                        : carried
                         ? this.$tp('Carried on — {p} of {t} picked', { p: this.pickedUnits, t: this.orderedUnits })
                         : this.$tp('{n} lines — start scanning', { n: this.lines.length })
                 this.say(heldNote ? heldNote + ' · ' + msg : msg, 'ok')
                 this.save()
+                // lines taken off the order since it was submitted: out of the box
+                if (again && (again.removed || []).length) this.tellRemoved(again.removed)
             } catch (e) {
                 beep(false)
             } finally {
                 this.busy = false
                 this.refocus()
             }
+        },
+        // lines no longer on the order since its last submit (2026-12-24): the
+        // picker takes them out; an InFlow order's stock goes back in Zoho
+        tellRemoved(list) {
+            const h = this.$createElement
+            const inflow = this.order && this.order.source === 'inflow'
+            beep(false)
+            this.$alert(h('div', null, [
+                h('p', { style: 'margin:0 0 6px' }, this.$tp('These are no longer on the order — take them out of the box:')),
+                ...list.map((x, i) => h('div', { key: i, style: 'font-weight:600;margin:3px 0' }, `${x.picked} × ${x.sku || ''} ${x.name || ''}`.trim())),
+                inflow ? h('p', { style: 'margin:8px 0 0;color:#6b7280;font-size:13px' }, this.$tp('Their stock goes back in Zoho when you submit')) : null
+            ]), this.$tp('Removed from the order'), { confirmButtonText: this.$tp('Got it'), customClass: 'pk-msgbox' })
+                .catch(() => {})
+                .then(() => this.refocus())
         },
         async lockedAnswer(c, r) {
             beep(false)
@@ -1134,7 +1190,10 @@ export default {
             return note
         },
         discardUnfinished(u) {
-            this.$confirm(this.$tp('Discard the unfinished pick of {no}?', { no: u.orderNumber }), this.$tp('Discard'), { type: 'warning', customClass: 'pk-msgbox' })
+            const text = u.reopen
+                ? this.$tp('Drop the changes to {no}? It goes back to the pick submitted at {t}', { no: u.orderNumber, t: this.dateTime(u.reopen.prevSubmittedAt) })
+                : this.$tp('Discard the unfinished pick of {no}?', { no: u.orderNumber })
+            this.$confirm(text, this.$tp('Discard'), { type: 'warning', customClass: 'pk-msgbox' })
                 .then(async() => {
                     await discardPick(u.clientId).catch(() => {})
                     this.loadMine()
@@ -1148,6 +1207,7 @@ export default {
             this.candidates = []
             this.status = null
             this.startedAt = null
+            this.again = null
             this.done = null
             this.refocus()
             // the unfinished list may have changed (a pick exited, discarded or started over)
@@ -1158,7 +1218,7 @@ export default {
         save() {
             try {
                 localStorage.setItem(this.storeKey, JSON.stringify({
-                    order: this.order, lines: this.lines, previous: this.previous, startedAt: this.startedAt, clientId: this.clientId, savedAt: Date.now()
+                    order: this.order, lines: this.lines, previous: this.previous, startedAt: this.startedAt, clientId: this.clientId, again: this.again, savedAt: Date.now()
                 }))
             } catch (e) { /* storage off */ }
             // the pick record follows a couple of seconds behind the scans
@@ -1210,12 +1270,17 @@ export default {
             this.previous = s.previous || []
             this.inProgress = []
             this.startedAt = s.startedAt
+            this.again = s.again || null
             this.clientId = s.clientId || newId()
             this.screen = 'pick'
             this.refocus()
         },
         discardSaved() {
-            this.$confirm(this.$tp('Discard the unfinished pick of {no}?', { no: this.saved.order.number }), this.$tp('Discard'), { type: 'warning', customClass: 'pk-msgbox' })
+            const s = this.saved
+            const text = s.again
+                ? this.$tp('Drop the changes to {no}? It goes back to the pick submitted at {t}', { no: s.order.number, t: this.dateTime(s.again.prevSubmittedAt) })
+                : this.$tp('Discard the unfinished pick of {no}?', { no: s.order.number })
+            this.$confirm(text, this.$tp('Discard'), { type: 'warning', customClass: 'pk-msgbox' })
                 .then(() => this.dropSaved()).catch(() => {})
         }
     }
@@ -1386,6 +1451,10 @@ $blue: #1f5fbf;
 .pk-cand-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .pk-carry { margin-top: 4px; color: #9a3412; font-weight: 600; font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
 .pk-link-inline { padding: 4px 0 4px 12px; font-weight: 400; color: #6b7280; }
+.pk-again { margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; background: #e0f2fe; color: #075985; font-size: 13px; font-weight: 600; }
+.pk-changes { margin: 2px 0 10px; }
+.pk-changes .pk-muted { margin: 0 0 4px; }
+.pk-change { font-size: 14px; margin: 2px 0; }
 .pk-held { font-size: 11px; border-radius: 4px; padding: 1px 6px; margin-left: 4px; background: #e2e8f0; color: #334155; font-weight: 700; }
 .pk-hold { background: #fffbeb; border: 2px solid #fcd34d; color: #78350f; border-radius: 10px; padding: 12px; margin-bottom: 10px; line-height: 1.5; }
 .pk-hold-title { font-size: 17px; font-weight: 700; color: #92400e; margin-bottom: 4px; }
