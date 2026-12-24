@@ -309,10 +309,17 @@ export default {
             return cur && !list.includes(cur) ? [cur, ...list] : list
         },
         // Listing's brand of the item (its Device Brand), else the open model's / the one read
+        // — a Device Brand several share (Other: ASUS, Vivo, …, 2026-12-24) by the item's Device Series
         editBrand() {
             const dev = String((this.editItem && this.editItem.deviceBrand) || this.brand || '').toLowerCase()
-            return ((this.ctx.brands || []).find(b => b.deviceBrand && b.deviceBrand.toLowerCase() === dev) || {}).value ||
-                (this.model ? this.model.brand : this.ctx.brand || '')
+            const same = (this.ctx.brands || []).filter(b => b.deviceBrand && b.deviceBrand.toLowerCase() === dev)
+            const series = String((this.editItem && this.editItem.deviceSeries) || '').split(';').map(x => x.trim().toLowerCase()).filter(Boolean)
+            const pick = same.length > 1 || same.some(b => b.onlySeries)
+                ? same.find(b => (b.onlySeries || []).some(x => series.includes(String(x).toLowerCase()))) || same.find(b => !b.onlySeries)
+                : same[0]
+            if (pick) return pick.value
+            if (same.length) return this.model && same.some(b => b.value === this.model.brand) ? this.model.brand : ''
+            return this.model ? this.model.brand : this.ctx.brand || ''
         },
         // the brand's models on Listing (their Compatible Model) — with the
         // page's brands-and-models list (ctx.catalogModels, iMobile Listing since
