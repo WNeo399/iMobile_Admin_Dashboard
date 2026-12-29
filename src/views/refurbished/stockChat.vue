@@ -114,6 +114,7 @@
                     <span v-if="preview.unconfirmedAtExyon" :title="$tp('In Stock at Assigned To Exyon in our register, but Exyon never received it or has no record of it')">{{ $tp('{n} shown: not yet received at Exyon', { n: preview.unconfirmedAtExyon }) }}</span>
                     <span v-if="preview.gradedByExyon" :title="$tp('Units at Exyon show the grade Exyon gave them; the rest show our grade')">{{ $tp('{n} graded by Exyon', { n: preview.gradedByExyon }) }}</span>
                     <span v-if="preview.hiddenUnits">{{ $tp('{n} hidden: hidden models', { n: preview.hiddenUnits }) }}</span>
+                    <span v-if="preview.notSoldGrade" :title="$tp('We do not sell grade D — those units are not shown to customers')">{{ $tp('{n} hidden: grade D', { n: preview.notSoldGrade }) }}</span>
                     <span v-if="preview.belowCostUnits" class="sch-contact">{{ $tp('{n} units below cost: Contact us', { n: preview.belowCostUnits }) }}</span>
                     <span v-if="preview.heldUnits" :title="$tp('Pending and confirmed chat orders hold these units — they are not shown to other customers')">{{ $tp('{n} held by chat orders', { n: preview.heldUnits }) }}</span>
                     <span class="sch-muted">{{ $tp('Stock as of {t}', { t: fmt(preview.at, true) }) }}</span>

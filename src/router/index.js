@@ -1020,6 +1020,19 @@ export const moduleRoutes = [
         }
       },
       {
+        // The selling price list (the Stock Chat's) against the stock:
+        // missing prices to fill in + the list itself (2026-12-21). First
+        // under Sales; right below Stock since 2026-12-29 (user).
+        path: "/refurbished/pricing",
+        component: (resolve) => require(["@/views/refurbished/pricing"], resolve),
+        name: "RefurbishedPricing",
+        meta: {
+          title: "Pricing",
+          icon: "el-icon-price-tag",
+          permissions: ["refurb:price:view"]
+        }
+      },
+      {
         // A phone supplier's own upstream suppliers — where their stock
         // comes from. Data is scoped server-side to their stock source;
         // exclusiveRoles keeps the page off every staff sidebar. Right
