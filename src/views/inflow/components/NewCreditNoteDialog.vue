@@ -92,10 +92,9 @@
                     </template>
                 </template>
             </el-table-column>
-            <el-table-column label="Qty" width="78" align="right">
+            <el-table-column label="Qty" width="110" align="center">
                 <template slot-scope="s">
-                    <el-input v-model="s.row.quantity" size="mini" inputmode="decimal" class="cn-num"
-                        :class="{ 'cn-bad': qtyBad(s.row) }" @focus="$event.target.select()" />
+                    <qty-stepper v-model="s.row.quantity" class="cn-num" :bad="qtyBad(s.row)" />
                 </template>
             </el-table-column>
             <el-table-column label="Unit Price" width="104" align="right">
@@ -145,6 +144,7 @@
 import { getInflowNextCreditNumber, checkInflowCreditLines, createInflowCreditNote } from '@/api/inflow'
 import { searchProducts } from '@/api/zoho/products/product'
 import { editRow, rowBlank, rowHasName, rowError, rowSub, qtyBad, priceBad, lineNum, linesPayload, totalsOf } from '@/utils/inflowOrderLines'
+import QtyStepper from './QtyStepper'
 
 const norm = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase()
 // what the check looks at: the item a line names
@@ -157,6 +157,7 @@ const newRow = () => Object.assign(editRow(), { check: null, checkKey: '', price
 
 export default {
     name: 'InflowNewCreditNoteDialog',
+    components: { QtyStepper },
     props: {
         visible: { type: Boolean, default: false },
         customers: { type: Array, default: () => [] },

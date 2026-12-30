@@ -790,10 +790,10 @@
                                 :class="{ 'io-up-bad': lineBad(s.row) && !lineHasName(s.row) }" />
                         </template>
                     </el-table-column>
-                    <el-table-column label="Qty" width="78" align="right">
+                    <el-table-column label="Qty" width="110" align="center">
                         <template slot-scope="s">
-                            <el-input v-model="s.row.quantity" size="mini" inputmode="decimal" class="io-up-num"
-                                :class="{ 'io-up-bad': lineBad(s.row) && !(lineNum(s.row.quantity) > 0) }"
+                            <qty-stepper v-model="s.row.quantity" class="io-up-num"
+                                :bad="lineBad(s.row) && !(lineNum(s.row.quantity) > 0)"
                                 @input="s.row.fileSubTotal = null" />
                         </template>
                     </el-table-column>
@@ -879,14 +879,15 @@ import invoicePdfMixin from './invoicePdfMixin'
 import NewCustomerDialog from './components/NewCustomerDialog'
 import EmailInvoiceDialog from './components/EmailInvoiceDialog'
 import EditOrderDialog from './components/EditOrderDialog'
+import QtyStepper from './components/QtyStepper'
 import { buildPackingListPdf, packingListFileName } from '@/utils/dispatchPackingListPdf'
 import { buildPickSheetPdf, pickSheetFileName } from '@/utils/orderPickSheetPdf'
-import { editSummary } from '@/utils/inflowOrderLines'
+import { editSummary, NEW_QTY } from '@/utils/inflowOrderLines'
 import { searchProducts } from '@/api/zoho/products/product'
 
 export default {
     name: 'InflowSalesOrders',
-    components: { NewCustomerDialog, EmailInvoiceDialog, EditOrderDialog },
+    components: { NewCustomerDialog, EmailInvoiceDialog, EditOrderDialog, QtyStepper },
     // no InFlow PDF → an invoice drawn from the order (./invoicePdfMixin)
     mixins: [invoicePdfMixin],
     data() {
@@ -1802,13 +1803,14 @@ export default {
             f.vendor = v
             this.createOrderAutoVendor = v
         },
-        // One editable line. quantity / unitPrice hold what was typed;
+        // One editable line. quantity / unitPrice hold what was typed — a
+        // new line starts with a quantity of 1 (user 2026-12-30);
         // fileSubTotal is an imported file's own sub total, kept until the
         // line's quantity or price is edited.
         newOrderLine(v = {}) {
             return {
                 sku: v.sku || '', imbSku: v.imbSku || '', itemNo: v.itemNo || '', description: v.description || '',
-                quantity: v.quantity == null ? '' : v.quantity,
+                quantity: v.quantity == null ? NEW_QTY : v.quantity,
                 unitPrice: v.unitPrice == null ? '' : v.unitPrice,
                 fileSubTotal: v.fileSubTotal == null ? null : v.fileSubTotal,
                 // The price-list price put in Unit Price, while it is untouched
@@ -1912,8 +1914,11 @@ export default {
                 if (!rows && String(this.createOrderForm.customerName || '').trim() === name) this.createOrderPricesLoading = false
             }
         },
+        // Nothing typed in it: the quantity a new line starts with (1) is
+        // not something typed.
         lineBlank(r) {
-            return !this.lineHasName(r) && !String(r.quantity == null ? '' : r.quantity).trim() &&
+            const q = String(r.quantity == null ? '' : r.quantity).trim()
+            return !this.lineHasName(r) && (!q || q === NEW_QTY) &&
                 !String(r.unitPrice == null ? '' : r.unitPrice).trim()
         },
         lineBad(r) { return !this.lineBlank(r) && !(this.lineHasName(r) && this.lineNum(r.quantity) > 0) },

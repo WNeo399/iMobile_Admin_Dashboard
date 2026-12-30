@@ -14,11 +14,15 @@ export function lineNum(v) {
 
 const text = (v) => String(v == null ? '' : v).trim()
 
+// the quantity a new line starts with
+export const NEW_QTY = '1'
+
 // One editable row from an order line (GET /inflow/salesorders/:id gives each
-// line its lineKey and dispatchedQty), or a blank new one.
+// line its lineKey and dispatchedQty), or a blank new one. A new line starts
+// with a quantity of 1 (user 2026-12-30).
 export function editRow(li) {
     if (!li) {
-        return { key: '', sku: '', imbSku: '', description: '', quantity: '', unitPrice: '', dispatched: 0, from: null, autoPrice: null }
+        return { key: '', sku: '', imbSku: '', description: '', quantity: NEW_QTY, unitPrice: '', dispatched: 0, from: null, autoPrice: null }
     }
     const from = {
         sku: text(li.sku), imbSku: text(li.imbSku), description: text(li.description),
@@ -34,8 +38,9 @@ export function editRow(li) {
 }
 
 export const rowHasName = (r) => !!(text(r.sku) || text(r.imbSku) || text(r.description))
-// a new row nothing was typed in: left out when saving
-export const rowBlank = (r) => !r.key && !rowHasName(r) && !text(r.quantity) && !text(r.unitPrice)
+// a new row nothing was typed in: left out when saving. The quantity it
+// started with (1) is not something typed.
+export const rowBlank = (r) => !r.key && !rowHasName(r) && (!text(r.quantity) || text(r.quantity) === NEW_QTY) && !text(r.unitPrice)
 
 // What is wrong with a row ('' = fine). Only one reason at a time.
 export function rowError(r) {

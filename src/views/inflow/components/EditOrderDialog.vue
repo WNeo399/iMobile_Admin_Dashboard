@@ -51,10 +51,10 @@
                         <div v-if="err(s.row)" class="eo-err">{{ err(s.row) }}</div>
                     </template>
                 </el-table-column>
-                <el-table-column label="Qty" width="80" align="right">
+                <el-table-column label="Qty" width="110" align="center">
                     <template slot-scope="s">
-                        <el-input v-model="s.row.quantity" size="mini" inputmode="decimal" class="eo-num"
-                            :class="{ 'eo-bad': qtyBad(s.row) }" @focus="$event.target.select()" />
+                        <!-- − stops at what is already dispatched -->
+                        <qty-stepper v-model="s.row.quantity" class="eo-num" :min="s.row.dispatched" :bad="qtyBad(s.row)" />
                         <div v-if="state(s.row) === 'changed' && num(s.row.quantity) !== s.row.from.quantity" class="eo-was">was {{ s.row.from.quantity }}</div>
                     </template>
                 </el-table-column>
@@ -129,9 +129,11 @@
 <script>
 import { updateInflowOrderLines, getInflowCustomerPrices } from '@/api/inflow'
 import { editRow, rowBlank, rowHasName, rowError, rowState, rowSub, rowPrice, qtyBad, priceBad, lineNum, round2, linesPayload, totalsOf } from '@/utils/inflowOrderLines'
+import QtyStepper from './QtyStepper'
 
 export default {
     name: 'InflowEditOrderDialog',
+    components: { QtyStepper },
     props: {
         visible: { type: Boolean, default: false },
         // the order as GET /inflow/salesorders/:id gives it (lines with lineKey + dispatchedQty)
