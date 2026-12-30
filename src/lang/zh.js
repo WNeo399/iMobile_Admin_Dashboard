@@ -55,6 +55,7 @@ export default {
     'Tools': '工具',
 
     'Sales Orders': '销售订单',
+    'Credit Notes': '贷项通知单',
     'Order Dispatch': '订单发货',
     'Owing Stocks': '欠货库存',
     'SKU Mapping': 'SKU 映射',

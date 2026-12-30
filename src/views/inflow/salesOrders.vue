@@ -1,34 +1,40 @@
 <template>
     <div class="inflow-orders app-container">
+        <!-- What to look for, and the page's main action -->
         <div class="io-filters">
             <el-input v-model="query.search" size="small" clearable class="f-search"
-                placeholder="Search number / custom number / customer / vendor…" prefix-icon="el-icon-search"
-                @keyup.enter.native="reload" @clear="reload" />
+                placeholder="Search order #, custom #, customer, vendor"
+                @keyup.enter.native="reload" @clear="reload">
+                <el-button slot="append" icon="el-icon-search" title="Search" @click="reload" />
+            </el-input>
             <el-select v-model="query.customer" size="small" clearable filterable placeholder="Customer" class="f-sel-w" @change="reload">
                 <el-option v-for="c in filters.customers" :key="c" :label="c" :value="c" />
             </el-select>
             <el-select v-model="query.vendor" size="small" clearable filterable placeholder="Vendor" class="f-sel-w" @change="reload">
                 <el-option v-for="v in filters.vendors" :key="v" :label="v" :value="v" />
             </el-select>
-            <el-select v-model="query.status" size="small" clearable placeholder="Status" class="f-sel" @change="reload">
-                <el-option label="Uninvoiced" value="uninvoiced" />
-                <el-option label="Unpaid" value="unpaid" />
-                <el-option label="Partial" value="partial" />
-                <el-option label="Paid" value="paid" />
-                <el-option label="Credit note" value="credit" />
-            </el-select>
             <el-date-picker v-model="dateRange" size="small" type="daterange" value-format="yyyy-MM-dd"
                 start-placeholder="From" end-placeholder="To" class="f-date" @change="onDateRange" />
+            <el-button v-if="hasFilters" size="small" type="text" icon="el-icon-refresh-left" class="io-reset" @click="resetFilters">Reset</el-button>
             <span class="io-spacer" />
-            <span class="io-meta">{{ total.toLocaleString() }} orders</span>
-            <el-button size="small" @click="resetFilters">Reset</el-button>
-            <el-button size="small" type="primary" icon="el-icon-search" @click="reload">Search</el-button>
-            <el-button v-hasPermi="['inflow:order:create']" size="small" type="primary" plain
+            <el-button v-if="canCreate" size="small" type="primary"
                 icon="el-icon-plus" @click="openCreateOrder">New Order</el-button>
         </div>
 
-        <el-table v-loading="loading" :data="rows" border size="mini" height="calc(100vh - 210px)" @sort-change="onSort">
-            <el-table-column prop="invoiceNumber" label="Invoice #" min-width="200" sortable="custom">
+        <!-- The status tabs sit on the table: one click filters, the number is
+             how many orders the status holds under the filters above. Credit
+             notes are not here: they have their own page (InFlow → Credit Notes). -->
+        <div class="io-bar">
+            <div class="io-tabs">
+                <button v-for="t in statusTabs" :key="t.key" type="button" class="io-tab"
+                    :class="['io-tab-' + t.key, { 'is-active': query.status === t.value, 'is-empty': t.count === 0 }]"
+                    @click="setStatus(t.value)">{{ t.label }}<span v-if="t.count != null" class="io-tab-n">{{ t.count.toLocaleString() }}</span></button>
+            </div>
+        </div>
+
+        <el-table v-loading="loading" :data="rows" border size="mini" height="calc(100vh - 250px)" class="io-table"
+            empty-text="No orders match" @sort-change="onSort">
+            <el-table-column prop="invoiceNumber" label="Order #" min-width="150" sortable="custom">
                 <template slot-scope="s">
                     <div class="io-inv">
                         <el-link type="primary" :underline="false" @click="openDetail(s.row)">{{ s.row.invoiceNumber }}</el-link>
@@ -43,45 +49,47 @@
                     <div v-if="s.row.vendor" class="io-vendor" :title="s.row.vendor">{{ s.row.vendor }}</div>
                 </template>
             </el-table-column>
-            <el-table-column prop="customerName" label="Customer" min-width="180" sortable="custom" show-overflow-tooltip>
+            <el-table-column prop="customerName" label="Customer" min-width="110" sortable="custom" show-overflow-tooltip>
                 <template slot-scope="s">{{ s.row.customerName || '—' }}</template>
             </el-table-column>
-            <el-table-column prop="invoiceDate" label="Date" width="110" sortable="custom">
+            <el-table-column prop="invoiceDate" label="Date" width="98" sortable="custom">
                 <template slot-scope="s">{{ dateStr(s.row) }}</template>
             </el-table-column>
-            <el-table-column prop="lineItemCount" label="Items" width="80" align="right">
+            <el-table-column prop="lineItemCount" label="Items" width="58" align="right">
                 <template slot-scope="s">{{ s.row.lineItemCount == null ? '—' : s.row.lineItemCount }}</template>
             </el-table-column>
-            <el-table-column prop="totalAmount" label="Total" width="120" align="right" sortable="custom">
+            <el-table-column prop="totalAmount" label="Total" width="108" align="right" sortable="custom">
                 <template slot-scope="s">
                     <span v-if="s.row.status === 'uninvoiced'" class="io-count" title="The prices so far — this order has no invoice yet">{{ money(s.row.totalAmount) }}</span>
                     <span v-else :class="{ neg: s.row.totalAmount < 0 }">{{ money(s.row.totalAmount) }}</span>
                 </template>
             </el-table-column>
-            <el-table-column prop="paidAmount" label="Paid" width="110" align="right" sortable="custom">
+            <el-table-column prop="paidAmount" label="Paid" width="98" align="right" sortable="custom">
                 <template slot-scope="s">
                     <span v-if="s.row.status === 'uninvoiced'" class="io-count">—</span>
                     <template v-else>{{ money(s.row.paidAmount) }}</template>
                 </template>
             </el-table-column>
-            <el-table-column prop="balance" label="Balance" width="120" align="right" sortable="custom">
+            <el-table-column prop="balance" label="Balance" width="108" align="right" sortable="custom">
                 <template slot-scope="s">
                     <span v-if="s.row.status === 'uninvoiced'" class="io-count">—</span>
                     <span v-else :class="{ neg: s.row.balance < 0, owing: s.row.balance > 0 }">{{ money(s.row.balance) }}</span>
                 </template>
             </el-table-column>
-            <el-table-column prop="status" label="Status" width="104" align="center">
+            <el-table-column prop="status" label="Status" width="96" align="center">
                 <template slot-scope="s"><el-tag size="mini" :type="statusTag(s.row.status)">{{ statusLabel(s.row.status) }}</el-tag></template>
             </el-table-column>
             <!-- The list rows already carry the linked dispatch record's
                  progress; clicking the tag opens the batches. -->
-            <el-table-column label="Dispatch" width="110" align="center">
+            <el-table-column label="Dispatch" width="128">
                 <template slot-scope="s">
-                    <el-tooltip v-if="s.row.dispatchLinked" placement="top"
-                        :content="(s.row.dispatchDispatchedQty || 0) + ' / ' + (s.row.dispatchOrderedQty || 0) + ' units dispatched'">
-                        <el-tag size="mini" class="io-disp-tag" :type="dispatchTag(s.row.dispatchStatus)"
-                            @click.native="openDispatchStatus(s.row)">{{ dispatchLabel(s.row.dispatchStatus) }}</el-tag>
-                    </el-tooltip>
+                    <div v-if="s.row.dispatchLinked" class="io-disp"
+                        :title="(s.row.dispatchDispatchedQty || 0) + ' / ' + (s.row.dispatchOrderedQty || 0) + ' units dispatched — click for the batches'"
+                        @click="openDispatchStatus(s.row)">
+                        <el-tag size="mini" class="io-disp-tag" :type="dispatchTag(s.row.dispatchStatus)">{{ dispatchLabel(s.row.dispatchStatus) }}</el-tag>
+                        <!-- the units where the tag alone does not say them: part of it went out -->
+                        <span v-if="s.row.dispatchStatus === 'partial' || s.row.dispatchStatus === 'closed'" class="io-disp-frac">{{ s.row.dispatchDispatchedQty || 0 }}/{{ s.row.dispatchOrderedQty || 0 }}</span>
+                    </div>
                     <!-- No record yet: the column doubles as the way to
                          start one. Credit notes have nothing to dispatch,
                          so they get a dash instead. -->
@@ -90,28 +98,30 @@
                     <span v-else class="io-count">—</span>
                 </template>
             </el-table-column>
-            <el-table-column label="" width="110" align="center">
+            <el-table-column label="" width="152">
                 <template slot-scope="s">
-                    <!-- One action per line, stacked and centred. Dispatch
-                         actions live in the Dispatch column, not here. -->
+                    <!-- One line, each action in its own place so they line up
+                         down the column. Dispatch actions live in the Dispatch
+                         column, not here. -->
                     <div class="io-actions">
-                        <el-button size="mini" type="text" icon="el-icon-view" @click="openDetail(s.row)">View Detail</el-button>
+                        <el-button size="mini" type="text" @click="openDetail(s.row)">View Detail</el-button>
                         <!-- The pick sheet, with the order's barcode for the
                              PDA: only while there is something left to pick. -->
-                        <el-button v-if="canPrintPick(s.row)" size="mini" type="text" icon="el-icon-printer"
-                            :loading="pickSheetLoading === s.row._id" @click="printPickSheet(s.row)">Print</el-button>
+                        <span class="io-act-slot io-act-print">
+                            <el-button v-if="canPrintPick(s.row)" size="mini" type="text" title="Print the pick sheet"
+                                :loading="pickSheetLoading === s.row._id" @click="printPickSheet(s.row)">Print</el-button>
+                        </span>
                         <!-- Hidden when it would open empty (e.g. a linked credit
                              note, or a user without the payment permission). -->
+                        <span class="io-act-slot io-act-more">
                         <el-dropdown v-if="hasRowMenu(s.row)" trigger="click" @command="(cmd) => cmd()">
-                            <el-button size="mini" type="text" icon="el-icon-more" class="io-more-btn" />
+                            <el-button size="mini" type="text" icon="el-icon-more" class="io-more-btn" title="More" />
                             <el-dropdown-menu slot="dropdown">
-                                <el-dropdown-item v-if="s.row.status !== 'credit' && s.row.status !== 'uninvoiced' && s.row.balance > 0"
-                                    v-hasPermi="['inflow:order:payment']"
+                                <el-dropdown-item v-if="canRecordPayment && s.row.status !== 'credit' && s.row.status !== 'uninvoiced' && s.row.balance > 0"
                                     :command="() => openApplyCredit(s.row)" icon="el-icon-wallet">
                                     Apply Credit
                                 </el-dropdown-item>
-                                <el-dropdown-item v-if="s.row.status !== 'credit' && s.row.status !== 'uninvoiced'"
-                                    v-hasPermi="['inflow:order:payment']"
+                                <el-dropdown-item v-if="canRecordPayment && s.row.status !== 'credit' && s.row.status !== 'uninvoiced'"
                                     :command="() => openPayment(s.row)" icon="el-icon-money">
                                     Record Payment
                                 </el-dropdown-item>
@@ -122,6 +132,7 @@
                                 </el-dropdown-item>
                             </el-dropdown-menu>
                         </el-dropdown>
+                        </span>
                     </div>
                 </template>
             </el-table-column>
@@ -139,10 +150,13 @@
             <template slot="title">
                 <span class="el-dialog__title">{{ detail ? detail.invoiceNumber : 'Order' }}</span>
                 <!-- an ISO- number is the system's: it is never renamed (2026-12-30) -->
-                <el-button v-if="detail && !detail.numberLocked" v-hasPermi="['inflow:order:create']" type="text" size="mini"
+                <i v-if="detail && detail.numberLocked" class="el-icon-lock io-no-fixed"
+                    title="Given by the system. It is the barcode on the pick sheet, so it never changes." />
+                <el-button v-if="canCreate && detail && !detail.numberLocked" type="text" size="mini"
                     icon="el-icon-edit" class="io-inv-edit" :loading="invRenaming" title="Rename this number"
                     @click="editInvoiceNumber" />
                 <span v-if="detail && detail.customNumber" class="io-cust-head" title="Custom order number">{{ detail.customNumber }}</span>
+                <el-tag v-if="detail && detail.status" size="small" :type="statusTag(detail.status)" class="io-head-tag">{{ statusLabel(detail.status) }}</el-tag>
             </template>
             <div v-loading="detailLoading">
                 <el-tabs v-if="detail" v-model="detailTab" class="io-detail-tabs" @tab-click="onDetailTab">
@@ -154,47 +168,55 @@
                             <template v-if="detail.linesEditable">Fill in the prices with <b>Edit order</b>, then mark it as invoiced.</template>
                         </span>
                     </el-alert>
-                    <el-descriptions :column="2" size="small" border class="io-desc">
-                        <el-descriptions-item label="Order number">
-                            <b>{{ detail.invoiceNumber }}</b>
-                            <span v-if="detail.numberLocked" class="io-count io-no-fixed"
-                                title="Given by the system. It is the barcode on the pick sheet, so it never changes."><i class="el-icon-lock" /> fixed</span>
-                        </el-descriptions-item>
-                        <el-descriptions-item label="Custom order #">
-                            <span v-if="detail.customNumber" class="io-cust-val">{{ detail.customNumber }}</span>
-                            <span v-else class="io-count">—</span>
-                            <el-link v-hasPermi="['inflow:order:create']" type="primary" :underline="false" class="io-disp-more"
-                                :disabled="customNoSaving" @click="editCustomNumber">{{ detail.customNumber ? 'Change' : 'Add' }}</el-link>
-                        </el-descriptions-item>
+                    <!-- The order's figures at a glance: money, then the dispatch
+                         (a click on it opens the Dispatch tab). -->
+                    <div class="io-figs">
+                        <div class="io-fig">
+                            <div class="io-fig-l">Total</div>
+                            <div class="io-fig-v" :class="{ neg: detail.totalAmount < 0 }">{{ money(detail.totalAmount) }}</div>
+                            <div class="io-fig-s">
+                                <template v-if="detail.status === 'uninvoiced'">prices so far</template>
+                                <template v-else>{{ money(detail.subtotal) }} + GST {{ money(detail.tax) }}</template>
+                            </div>
+                        </div>
+                        <div class="io-fig">
+                            <div class="io-fig-l">Paid</div>
+                            <div class="io-fig-v">{{ detail.status === 'uninvoiced' ? '—' : money(detail.paidAmount) }}</div>
+                            <div class="io-fig-s">{{ detailPaidNote }}</div>
+                        </div>
+                        <div class="io-fig" :class="{ 'io-fig-owing': detail.status !== 'uninvoiced' && detail.balance > 0 }">
+                            <div class="io-fig-l">Balance</div>
+                            <div class="io-fig-v" :class="{ neg: detail.balance < 0 }">{{ detail.status === 'uninvoiced' ? '—' : money(detail.balance) }}</div>
+                            <div class="io-fig-s">{{ detailBalanceNote }}</div>
+                        </div>
+                        <!-- A credit note has nothing to dispatch. -->
+                        <div v-if="detail.status !== 'credit'" class="io-fig io-fig-link" title="Open the Dispatch tab" @click="showDispatchTab">
+                            <div class="io-fig-l">Dispatch</div>
+                            <template v-if="detail.dispatchLinked">
+                                <div class="io-fig-v">{{ detail.dispatchDispatchedQty || 0 }}<span class="io-fig-of"> / {{ detail.dispatchOrderedQty || 0 }} units</span></div>
+                                <div class="io-fig-s">
+                                    <el-tag size="mini" :type="dispatchTag(detail.dispatchStatus)">{{ dispatchLabel(detail.dispatchStatus) }}</el-tag>
+                                    <span class="io-fig-go">History <i class="el-icon-arrow-right" /></span>
+                                </div>
+                            </template>
+                            <template v-else>
+                                <div class="io-fig-v io-fig-none">—</div>
+                                <div class="io-fig-s">No record yet <span class="io-fig-go">Create <i class="el-icon-arrow-right" /></span></div>
+                            </template>
+                        </div>
+                    </div>
+
+                    <el-descriptions :column="4" size="small" direction="vertical" :colon="false" class="io-desc">
                         <el-descriptions-item label="Customer">{{ detail.customerName || '—' }}</el-descriptions-item>
                         <el-descriptions-item label="Vendor">{{ detail.vendor || '—' }}</el-descriptions-item>
                         <el-descriptions-item :label="detail.status === 'uninvoiced' ? 'Order date' : 'Invoice date'">{{ dateStr(detail) }}</el-descriptions-item>
-                        <el-descriptions-item label="Status"><el-tag size="mini" :type="statusTag(detail.status)">{{ statusLabel(detail.status) }}</el-tag></el-descriptions-item>
-                        <el-descriptions-item label="Subtotal">{{ money(detail.subtotal) }}</el-descriptions-item>
-                        <el-descriptions-item label="Tax">{{ money(detail.tax) }}</el-descriptions-item>
-                        <el-descriptions-item label="Total"><b :class="{ neg: detail.totalAmount < 0 }">{{ money(detail.totalAmount) }}</b><span
-                            v-if="detail.status === 'uninvoiced'" class="io-count"> · prices so far</span></el-descriptions-item>
-                        <el-descriptions-item label="Paid / Balance">
-                            <span v-if="detail.status === 'uninvoiced'" class="io-count">— not invoiced yet</span>
-                            <template v-else>{{ money(detail.paidAmount) }} / <b :class="{ owing: detail.balance > 0 }">{{ money(detail.balance) }}</b></template>
+                        <el-descriptions-item label="Custom order #">
+                            <span v-if="detail.customNumber" class="io-cust-val">{{ detail.customNumber }}</span>
+                            <span v-else class="io-count">—</span>
+                            <el-link v-if="canCreate" type="primary" :underline="false" class="io-disp-more"
+                                :disabled="customNoSaving" @click="editCustomNumber">{{ detail.customNumber ? 'Change' : 'Add' }}</el-link>
                         </el-descriptions-item>
-                        <el-descriptions-item label="Dispatch" :span="2">
-                            <template v-if="detail.dispatchLinked">
-                                <el-tag size="mini" class="io-disp-tag" :type="dispatchTag(detail.dispatchStatus)"
-                                    @click.native="showDispatchTab">{{ dispatchLabel(detail.dispatchStatus) }}</el-tag>
-                                <span class="io-count io-disp-units">
-                                    {{ detail.dispatchDispatchedQty || 0 }} / {{ detail.dispatchOrderedQty || 0 }} units dispatched
-                                </span>
-                                <el-link type="primary" :underline="false" class="io-disp-more" @click="showDispatchTab">History</el-link>
-                            </template>
-                            <!-- A credit note has nothing to dispatch. -->
-                            <span v-else-if="detail.status === 'credit'" class="io-count">—</span>
-                            <template v-else>
-                                <span class="io-count">No dispatch record yet</span>
-                                <el-link type="primary" :underline="false" class="io-disp-more" @click="showDispatchTab">Create</el-link>
-                            </template>
-                        </el-descriptions-item>
-                        <el-descriptions-item v-if="detailEmails.length" label="Emailed" :span="2">
+                        <el-descriptions-item v-if="detailEmails.length" label="Emailed" :span="4">
                             <div v-for="(l, i) in detailEmails" :key="i" class="io-mail-row">
                                 <i class="el-icon-message io-mailed" /> {{ dateTime(l.at) }} · to {{ l.to }}<template v-if="l.cc">, cc {{ l.cc }}</template><span
                                     v-if="l.by" class="io-count"> · by {{ l.by }}</span>
@@ -208,10 +230,10 @@
                     <div class="io-sub">Line items <span v-if="detail.lineItems && detail.lineItems.length" class="io-count">({{ detail.lineItems.length }})</span>
                         <!-- made in the dashboard and not paid: lines, quantities
                              and prices can change (2026-12-30) -->
-                        <el-button v-if="detail.linesEditable" v-hasPermi="['inflow:order:create']" type="text" size="mini"
+                        <el-button v-if="canCreate && detail.linesEditable" type="text" size="mini"
                             icon="el-icon-edit" class="io-price-btn" @click="openEditOrder">Edit order</el-button>
                         <!-- an unpaid order from InFlow: its line prices only (2026-12-18) -->
-                        <el-button v-else-if="canEditPrices" v-hasPermi="['inflow:order:create']" type="text" size="mini"
+                        <el-button v-else-if="canCreate && canEditPrices" type="text" size="mini"
                             icon="el-icon-edit" class="io-price-btn" @click="openPriceEdit">Edit prices</el-button>
                         <el-tooltip v-else-if="detail.source === 'upload' && detail.linesLockReason" placement="top" :content="detail.linesLockReason">
                             <span class="io-lock-hint"><i class="el-icon-lock" /> Lines locked</span>
@@ -258,19 +280,30 @@
                         @current-change="p => liPage = p" class="io-li-pager" />
 
                     <template v-if="detail.status !== 'uninvoiced'">
-                    <div class="io-sub">Payments <span v-if="detail.payments && detail.payments.length" class="io-count">({{ detail.payments.length }})</span></div>
+                    <div class="io-sub">Payments <span v-if="detail.payments && detail.payments.length" class="io-count">({{ detail.payments.length }})</span>
+                        <!-- the same two actions as the list's ··· menu -->
+                        <template v-if="canRecordPayment && detail.status !== 'credit' && detail.balance > 0">
+                            <el-button type="text" size="mini" icon="el-icon-money"
+                                class="io-price-btn" @click="openPayment(detail)">Record Payment</el-button>
+                            <el-button type="text" size="mini" icon="el-icon-wallet"
+                                class="io-price-btn io-pay-credit" @click="openApplyCredit(detail)">Apply Credit</el-button>
+                        </template>
+                    </div>
                     <el-table v-if="detail.payments && detail.payments.length" :data="detail.payments" size="mini" border>
                         <el-table-column label="Date" width="130"><template slot-scope="s">{{ dateOnly(s.row.date) }}</template></el-table-column>
                         <el-table-column label="Amount" width="130" align="right"><template slot-scope="s">{{ money(s.row.amount) }}</template></el-table-column>
                         <el-table-column label="Note" min-width="200" show-overflow-tooltip>
                             <template slot-scope="s">
-                                <el-tag v-if="s.row.method === 'credit'" size="mini" type="warning" effect="plain">Credit · {{ s.row.creditNoteNumber }}</el-tag>
+                                <!-- paid with a credit note: the tag opens it (InFlow → Credit Notes) -->
+                                <el-tag v-if="s.row.method === 'credit'" size="mini" type="warning" effect="plain"
+                                    :class="{ 'io-cn-link': !!s.row.creditNoteId }" :title="s.row.creditNoteId ? 'Open this credit note' : ''"
+                                    @click="openCreditNote(s.row)">Credit · {{ s.row.creditNoteNumber }}</el-tag>
                                 <span v-else>{{ s.row.note }}</span>
                             </template>
                         </el-table-column>
                         <el-table-column label="" width="50" align="center">
                             <template slot-scope="s">
-                                <el-button v-hasPermi="['inflow:order:payment']" size="mini" type="text" class="io-del" icon="el-icon-delete" @click="deletePayment(s.row)" />
+                                <el-button v-if="canRecordPayment" size="mini" type="text" class="io-del" icon="el-icon-delete" @click="deletePayment(s.row)" />
                             </template>
                         </el-table-column>
                     </el-table>
@@ -460,7 +493,7 @@
                                 <span class="io-count">
                                     {{ createRows.length }} line{{ createRows.length === 1 ? '' : 's' }}<template v-if="createUnmapped"> · <b>{{ createUnmapped }}</b> without a SKU (can be mapped later)</template>
                                 </span>
-                                <el-button v-hasPermi="['inflow:order:create']" type="primary" size="small" icon="el-icon-plus"
+                                <el-button v-if="canCreate" type="primary" size="small" icon="el-icon-plus"
                                     :loading="creatingDispatch" :disabled="!createRows.length"
                                     @click="createDispatchFromOrder">Create Dispatch Record</el-button>
                             </div>
@@ -470,7 +503,7 @@
                 </el-tabs>
             </div>
             <span slot="footer">
-                <!-- credit / payment actions live in the table's ··· menu -->
+                <!-- credit / payment actions: beside "Payments" above, and in the table's ··· menu -->
                 <!-- no InFlow PDF (hand-entered order): one is drawn from the order -->
                 <template v-if="detail && detail.status !== 'uninvoiced'">
                     <el-button v-if="canEmailInvoice" size="small" icon="el-icon-message" @click="openEmailInvoice(detail)">Email Invoice</el-button>
@@ -598,7 +631,7 @@
                 </template>
                 <span v-if="pdfGenerated" class="io-pdf-note"><i class="el-icon-info" /> Made from the order — this order has no InFlow PDF</span>
                 <el-link v-if="pdfUrl && !pdfOther" type="primary" :href="pdfUrl" target="_blank" rel="noopener" :underline="false" class="io-pdf-open"><i class="el-icon-top-right" /> Open in new tab</el-link>
-                <el-button v-if="pdfGenerated" v-hasPermi="['inflow:order:create']" size="small" icon="el-icon-edit-outline" @click="openInvoiceDetails">Invoice details</el-button>
+                <el-button v-if="canCreate && pdfGenerated" size="small" icon="el-icon-edit-outline" @click="openInvoiceDetails">Invoice details</el-button>
                 <el-button v-if="pdfGenerated" size="small" type="primary" icon="el-icon-download" @click="downloadGeneratedPdf">Download</el-button>
                 <el-button size="small" @click="pdfVisible = false">Close</el-button>
             </span>
@@ -861,12 +894,16 @@ export default {
             loading: false,
             rows: [],
             total: 0,
+            // per-status counts under the other filters (null until a server
+            // that sends them has answered)
+            statusCounts: null,
             // defaultVendor / customerVendors: the vendor New Order starts with
             filters: { customers: [], vendors: [], vendorOptions: [], defaultVendor: '', customerVendors: {} },
             dateRange: [],
             query: {
                 page: 1, pageSize: 25,
-                search: '', customer: '', vendor: '', status: '', type: '',
+                // type 'invoice': credit notes are on their own page
+                search: '', customer: '', vendor: '', status: '', type: 'invoice',
                 dateFrom: '', dateTo: '', sort: 'invoiceDate', order: 'desc'
             },
             detailVisible: false, detail: null, detailLoading: false, invRenaming: false, customNoSaving: false,
@@ -906,12 +943,50 @@ export default {
         }
     },
     computed: {
-        // Does this user hold the payment permission? Mirrors the matcher
-        // v-hasPermi uses, so the ··· menu's visibility agrees with the
-        // items it would contain.
+        // What this user may do, as conditions in the template — not v-hasPermi:
+        // that directive takes its element out of the page by itself, and a
+        // neighbour drawn later "before" it then fails (the dialog kept the
+        // previous order's content for a view-only user, 2026-12-30). holdsPerm
+        // mirrors the directive's matcher.
+        canCreate() { return this.holdsPerm('inflow:order:create') },
         canRecordPayment() { return this.holdsPerm('inflow:order:payment') },
         // Emailing an invoice: whoever makes orders or records their payments.
         canEmailInvoice() { return this.holdsPerm('inflow:order:create') || this.holdsPerm('inflow:order:payment') },
+        // The status tabs over the table. '' = every order.
+        statusTabs() {
+            const c = this.statusCounts
+            const tab = (key, label, value) => ({ key, label, value, count: c ? Number(c[key]) || 0 : null })
+            return [
+                tab('all', 'All', ''),
+                tab('uninvoiced', 'Uninvoiced', 'uninvoiced'),
+                tab('unpaid', 'Unpaid', 'unpaid'),
+                tab('partial', 'Partial', 'partial'),
+                tab('paid', 'Paid', 'paid')
+            ]
+        },
+        // Something in the filter row is set (the status tab is not a filter
+        // of that row).
+        hasFilters() {
+            const q = this.query
+            return !!(String(q.search || '').trim() || q.customer || q.vendor || q.dateFrom || q.dateTo)
+        },
+        // The small line under "Paid" and "Balance" in the order detail.
+        detailPaidNote() {
+            const o = this.detail
+            if (!o) return ''
+            if (o.status === 'uninvoiced') return 'not invoiced yet'
+            // a credit note: what was applied to orders lowers its "paid"
+            if (o.status === 'credit') return Number(o.paidAmount) < 0 ? 'applied to orders' : 'nothing applied yet'
+            const n = (o.payments || []).length
+            return n ? n + ' payment' + (n === 1 ? '' : 's') : 'no payments yet'
+        },
+        detailBalanceNote() {
+            const o = this.detail
+            if (!o) return ''
+            if (o.status === 'uninvoiced') return 'not invoiced yet'
+            if (o.status === 'credit') return Number(o.balance) < 0 ? 'credit left' : 'fully used'
+            return Number(o.balance) > 0 ? 'still to pay' : 'paid in full'
+        },
         // The order's emails in its detail, newest first (three at most).
         detailEmails() {
             const log = this.detail && Array.isArray(this.detail.emailLog) ? this.detail.emailLog : []
@@ -1047,6 +1122,7 @@ export default {
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 this.rows = r.rows || []
                 this.total = r.total || 0
+                this.statusCounts = r.statusCounts || null
             } catch (e) {
                 this.$message.error(this.msg(e, 'Failed to load sales orders'))
             } finally {
@@ -1054,6 +1130,12 @@ export default {
             }
         },
         reload() { this.query.page = 1; this.load() },
+        // a status tab: '' = all
+        setStatus(v) {
+            if (this.query.status === v) return
+            this.query.status = v
+            this.reload()
+        },
         onPage(p) { this.query.page = p; this.load() },
         onSize(s) { this.query.pageSize = s; this.query.page = 1; this.load() },
         onSort({ prop, order }) {
@@ -1070,7 +1152,7 @@ export default {
         },
         resetFilters() {
             this.dateRange = []
-            Object.assign(this.query, { search: '', customer: '', vendor: '', status: '', type: '', dateFrom: '', dateTo: '', page: 1 })
+            Object.assign(this.query, { search: '', customer: '', vendor: '', status: '', type: 'invoice', dateFrom: '', dateTo: '', page: 1 })
             this.load()
         },
         // ?open=<orderId> opens that order's detail dialog directly (used by
@@ -1100,6 +1182,11 @@ export default {
             this.detailLoading = true
             try {
                 const r = await getInflowOrder(row._id)
+                // a credit note (an old link, the Customer page): its own page shows it
+                if (r && r.success && r.order && r.order.status === 'credit') {
+                    this.goCreditNote(r.order._id)
+                    return
+                }
                 if (r && r.success) this.detail = r.order
             } catch (e) {
                 this.$message.error(this.msg(e, 'Failed to load order'))
@@ -1107,6 +1194,15 @@ export default {
                 this.detailLoading = false
             }
             if (this.detailTab === 'dispatch') this.loadOrderDispatch()
+        },
+        // Credit notes live on InFlow → Credit Notes.
+        goCreditNote(id) {
+            if (!id) return
+            this.detailVisible = false
+            this.$router.push({ path: '/inflow/creditNotes', query: { open: String(id) } })
+        },
+        openCreditNote(payment) {
+            if (payment && payment.creditNoteId) this.goCreditNote(payment.creditNoteId)
         },
         // Rename the invoice number from the detail dialog. The number is
         // also the webhook's identity key, so the backend enforces uniqueness.
@@ -2016,13 +2112,43 @@ export default {
 <style lang="scss" scoped>
 .inflow-orders { padding: 12px 16px; }
 .io-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-.f-search { width: 240px; }
-.f-sel { width: 120px; }
+.f-search { width: 350px; }
 .f-sel-w { width: 170px; }
 .f-date { width: 240px; }
 .io-spacer { flex: 1; }
-.io-meta { font-size: 12px; color: #909399; margin-right: 6px; white-space: nowrap; }
+.io-reset { padding-left: 4px; padding-right: 4px; color: #909399; &:hover { color: #1890ff; } }
 .io-pager { margin-top: 10px; text-align: right; }
+// Status tabs on top of the table
+.io-bar {
+    display: flex; align-items: center; flex-wrap: wrap; column-gap: 16px;
+    min-height: 40px; padding: 0 14px 0 4px;
+    border: 1px solid #ebeef5; border-bottom: none; border-radius: 6px 6px 0 0; background: #fff;
+}
+.io-tabs { display: flex; align-items: stretch; }
+.io-tab {
+    appearance: none; border: none; background: none; font: inherit; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 40px; padding: 0 12px; margin-bottom: -1px;
+    font-size: 13px; color: #606266; white-space: nowrap;
+    border-bottom: 2px solid transparent; transition: color .15s, border-color .15s;
+    &:hover { color: #1890ff; }
+    &:focus { outline: none; }
+    &:focus-visible { box-shadow: inset 0 0 0 2px #bae0ff; border-radius: 4px; }
+    &.is-empty { color: #b1b5bd; }
+    &.is-active { color: #1890ff; font-weight: 600; border-bottom-color: #1890ff; }
+}
+.io-tab-n {
+    min-width: 18px; padding: 0 6px; border-radius: 9px;
+    font-size: 11px; font-weight: 500; line-height: 18px; text-align: center;
+    background: #f0f2f5; color: #909399;
+}
+// the statuses that wait for someone carry their colour while they hold orders
+.io-tab-uninvoiced:not(.is-empty) .io-tab-n { background: #e6f4ff; color: #1890ff; }
+.io-tab-unpaid:not(.is-empty) .io-tab-n { background: #fef0f0; color: #f56c6c; }
+.io-tab-partial:not(.is-empty) .io-tab-n { background: #fdf6ec; color: #e6a23c; }
+.io-tab.is-empty .io-tab-n { background: #f5f6f8; color: #c0c4cc; }
+.io-cn-link { cursor: pointer; &:hover { border-color: #e6a23c; } }
+.io-table { border-radius: 0 0 6px 6px; }
 .io-cn { margin-left: 6px; }
 .io-mailed { color: #67C23A; margin-left: 6px; font-size: 13px; }
 .io-mail-row { line-height: 1.7; word-break: break-word; .io-mailed { margin-left: 0; margin-right: 4px; } }
@@ -2030,7 +2156,29 @@ export default {
 .io-vendor { font-size: 11px; color: #909399; line-height: 1.3; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .neg { color: #67C23A; }
 .owing { color: #E6A23C; font-weight: 600; }
-.io-desc { margin-bottom: 6px; }
+.io-desc {
+    margin-bottom: 2px;
+    ::v-deep .el-descriptions-item__label { padding-bottom: 2px; font-size: 12px; color: #909399; font-weight: normal; }
+    ::v-deep .el-descriptions-item__content { padding-bottom: 8px; color: #303133; word-break: break-word; }
+    ::v-deep .el-descriptions-item__cell { vertical-align: top; }
+}
+// Order detail: the figures strip (Total / Paid / Balance / Dispatch)
+.io-figs { display: flex; gap: 10px; margin-bottom: 14px; }
+.io-fig {
+    flex: 1 1 0; min-width: 0; padding: 10px 14px 9px;
+    border: 1px solid #ebeef5; border-radius: 6px; background: #fafbfc;
+}
+.io-fig-l { font-size: 12px; color: #909399; }
+.io-fig-v { margin-top: 2px; font-size: 20px; line-height: 28px; font-weight: 600; color: #303133; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.io-fig-v.neg { color: #67c23a; }
+.io-fig-of { font-size: 13px; font-weight: normal; color: #909399; }
+.io-fig-none { color: #c0c4cc; }
+.io-fig-s { margin-top: 2px; min-height: 20px; font-size: 12px; line-height: 20px; color: #909399; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.io-fig-owing { border-color: #f5dab1; background: #fdf9f1; .io-fig-v { color: #e6a23c; } }
+.io-fig-link { cursor: pointer; transition: border-color .15s, background .15s; &:hover { border-color: #a3d3ff; background: #f5faff; } }
+.io-fig-go { margin-left: 6px; color: #1890ff; i { font-size: 11px; } }
+.io-head-tag { margin-left: 10px; vertical-align: middle; }
+.io-pay-credit { margin-right: 14px; }
 .io-sub { font-weight: 600; font-size: 13px; color: #303133; margin: 14px 0 6px; }
 .io-count { color: #909399; font-weight: normal; }
 .io-empty { color: #909399; font-size: 12px; }
@@ -2053,7 +2201,7 @@ export default {
 .io-cust-no { margin-left: 6px; padding: 0 5px; border-radius: 3px; background: #f4f4f5; color: #606266; font-size: 11px; line-height: 16px; display: inline-block; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 .io-cust-head { margin-left: 10px; padding: 1px 7px; border-radius: 3px; background: #f4f4f5; color: #606266; font-size: 12px; vertical-align: middle; }
 .io-cust-val { font-weight: 600; }
-.io-no-fixed { margin-left: 8px; font-size: 11px; cursor: default; }
+.io-no-fixed { margin-left: 8px; font-size: 13px; color: #c0c4cc; cursor: help; vertical-align: middle; }
 .io-price-btn { float: right; padding: 0; font-weight: normal; }
 .io-price-alert { margin-bottom: 10px; }
 .io-price-was { font-size: 11px; color: #909399; text-decoration: line-through; margin-top: 2px; }
@@ -2066,6 +2214,10 @@ export default {
 .io-price-note { margin-right: 12px; font-size: 12px; }
 .io-more-btn { padding: 0 4px; }
 .io-disp-tag { cursor: pointer; }
+// list: the dispatch tag with its units beside it
+.io-disp { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
+.io-disp-frac { font-size: 12px; color: #909399; font-variant-numeric: tabular-nums; }
+.io-disp:hover .io-disp-frac { color: #1890ff; }
 .io-disp-create { padding: 2px 0; }
 .io-disp-units { margin-left: 8px; }
 .io-disp-done { color: #67c23a; font-weight: 600; }
@@ -2082,15 +2234,15 @@ export default {
 .io-ds-closed { margin: 8px 0 0; font-size: 12px; color: #909399; i { margin-right: 4px; } }
 .io-ds-nosku { color: #e6a23c; }
 .io-batch-extras { margin: 6px 12px 4px; font-size: 12px; color: #606266; b { color: #e6a23c; font-weight: 600; } }
-// Row actions stacked one per line, centred in the cell. Element's
-// sibling-button margin is zeroed so the stack spacing is just the gap.
+// Row actions on one line; Print and ··· keep their own place, so the
+// column reads straight down whichever of them a row has.
 .io-actions {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 2px;
-    .el-button { margin-left: 0; padding-top: 2px; padding-bottom: 2px; }
+    display: flex; align-items: center; gap: 8px; white-space: nowrap;
+    .el-button { margin-left: 0; padding: 2px 0; }
 }
+.io-act-slot { display: inline-flex; justify-content: center; flex: none; }
+.io-act-print { width: 30px; }
+.io-act-more { width: 22px; }
 .el-dropdown { vertical-align: middle; }
 .io-skumap-hint { font-size: 13px; color: #606266; line-height: 1.6; margin-bottom: 12px; }
 .io-ds-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }

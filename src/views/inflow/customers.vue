@@ -642,7 +642,8 @@ export default {
         },
         openOrder(row) {
             this.detailVisible = false
-            this.$router.push({ path: '/inflow/salesOrders', query: { open: row._id } })
+            // a credit note has its own page (2026-12-30)
+            this.$router.push({ path: this.isCreditRow(row) ? '/inflow/creditNotes' : '/inflow/salesOrders', query: { open: row._id } })
         },
         // From a payment (or a credit note) to its order on the Order Detail tab.
         showOrder(invoiceNumber) {

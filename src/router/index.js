@@ -833,6 +833,19 @@ export const moduleRoutes = [
         }
       },
       {
+        // Credit notes as their own module (2026-12-30): the list, the
+        // detail, and making one — with a warning on an item the customer
+        // never ordered. Making / deleting needs inflow:order:payment.
+        path: "creditNotes",
+        component: (resolve) => require(["@/views/inflow/creditNotes"], resolve),
+        name: "InflowCreditNotes",
+        meta: {
+          title: "Credit Notes",
+          icon: "el-icon-tickets",
+          permissions: ["inflow:order:view"]
+        }
+      },
+      {
         path: "orderDispatch",
         component: (resolve) => require(["@/views/inflow/orderDispatch"], resolve),
         name: "InflowOrderDispatch",

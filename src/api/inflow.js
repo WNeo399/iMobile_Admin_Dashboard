@@ -21,6 +21,33 @@ export function getInflowOrder(id) {
   return request({ url: `/inflow/salesorders/${id}`, method: 'get' })
 }
 
+// Credit notes — their own module (2026-12-30). A credit note is still a
+// document of the orders' collection, so payments / statements read it as
+// before; these are its own list, its detail, and making / deleting one.
+export function getInflowCreditNotes(query) {
+  return request({ url: '/inflow/creditnotes', method: 'get', params: query })
+}
+export function getInflowCreditNote(id) {
+  return request({ url: `/inflow/creditnotes/${id}`, method: 'get' })
+}
+// The next ICN- number (a look — it is taken when the credit note is saved).
+export function getInflowNextCreditNumber() {
+  return request({ url: '/inflow/creditnotes/next-number', method: 'get' })
+}
+// lines: [{ imbSku, description }] → per line { ordered: true | false | null, by, item, listPrice }, and priceList
+// A read sent as a POST (the lines are its body): asked again and again while
+// the lines are typed, so the request layer's "same POST twice within a second"
+// refusal is switched off for it.
+export function checkInflowCreditLines(customerName, lines) {
+  return request({ url: '/inflow/creditnotes/check', method: 'post', data: { customerName, lines }, headers: { repeatSubmit: false } })
+}
+export function createInflowCreditNote(data) {
+  return request({ url: '/inflow/creditnotes', method: 'post', data })
+}
+export function deleteInflowCreditNote(id) {
+  return request({ url: `/inflow/creditnotes/${id}`, method: 'delete' })
+}
+
 // Rename an order's invoice number (fix a typo / realign with InFlow).
 export function updateInflowInvoiceNumber(id, invoiceNumber) {
   return request({ url: `/inflow/salesorders/${id}/invoice-number`, method: 'put', data: { invoiceNumber } })
