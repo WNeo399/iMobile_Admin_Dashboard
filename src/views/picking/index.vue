@@ -30,7 +30,9 @@
                  the code is read on Enter. -->
             <!-- which system the order is in (user 2026-12-17): InFlow numbers start
                  with SO- too, so the picker says, rather than the code guessing.
-                 Remembered on this PDA. -->
+                 Remembered on this PDA. One prefix does say it (user 2026-12-30):
+                 ISO- is an InFlow order made in the dashboard, so it is found
+                 whichever way the switch stands — and the switch stays as it is. -->
             <div v-if="screen !== 'pick' && screen !== 'done'" class="pk-source" role="radiogroup" :aria-label="$tp('Order system')">
                 <button v-for="s in sources" :key="s" type="button" role="radio" :aria-checked="String(source === s)"
                     :class="['pk-source-btn', s, { on: source === s }]" @click.stop="setSource(s)">
@@ -374,6 +376,11 @@ const inflowCode = v => {
     if (!m) return /^[A-Z]/.test(c) ? c : c ? 'SO-' + c : ''
     return m[1] ? 'SO-' + m[1] : ''
 }
+// The system's own order numbers (ISO-10001: an InFlow order made in the
+// dashboard — the barcode on its pick sheet) are InFlow orders whichever way
+// the switch stands (user 2026-12-30). ISO-10001 / ISO10001 / iso-10001 →
+// ISO-10001; anything else → ''.
+const isoCode = v => { const m = codeKey(v).match(/^ISO-*(\d{1,9})$/); return m ? 'ISO-' + m[1] : '' }
 const KEYBOARD_KEY = 'pick-keyboard'
 const SOURCE_KEY = 'pick-source' // the Zoho / InFlow switch on this PDA
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
@@ -692,9 +699,11 @@ export default {
                 this.scanText = ''
                 if (code) this.scanItem(code)
             } else {
-                // Zoho: the prefix rules (no prefix = SO-, INV-, P); InFlow: one
-                // SO- in front (inflowCode) — the server knows its exact numbers
-                const code = this.source === 'inflow' ? inflowCode(raw) : orderCode(raw)
+                // an ISO- number first: it is an InFlow order on either side of
+                // the switch. Then Zoho: the prefix rules (no prefix = SO-, INV-,
+                // P); InFlow: one SO- in front (inflowCode) — the server knows
+                // its exact numbers
+                const code = isoCode(raw) || (this.source === 'inflow' ? inflowCode(raw) : orderCode(raw))
                 this.scanText = ''
                 if (code) this.find(code)
             }
@@ -724,7 +733,8 @@ export default {
             }
         },
         async find(code) {
-            if (this.source === 'inflow') return this.findInflow(code)
+            // InFlow: the switch says so, or the number itself does (ISO-)
+            if (this.source === 'inflow' || isoCode(code)) return this.findInflow(code)
             const src = 'Zoho'
             this.loading = this.$tp('Searching {src} for {code}…', { src, code })
             this.busy = true
@@ -757,7 +767,9 @@ export default {
         // dispatch record, and its pick becomes a batch of that record. Only a
         // number we don't have goes to the office server, as before.
         async findInflow(code) {
-            const numbers = inflowNumbers(code)
+            // an ISO- number is ours alone: the office InFlow server has none
+            const ours = !!isoCode(code)
+            const numbers = ours ? [code] : inflowNumbers(code)
             this.loading = this.$tp('Searching {src} for {code}…', { src: 'InFlow', code: numbers[0] })
             this.busy = true
             try {
@@ -773,6 +785,11 @@ export default {
                 if (own && own.closed && own.closed.length) {
                     beep(false)
                     this.say(this.$tp('{no} is closed in Order Dispatch — it must be reopened there first', { no: own.closed[0] }), 'err')
+                    return
+                }
+                if (ours) {
+                    beep(false)
+                    this.say(this.$tp('No {src} order found for {code}', { src: 'InFlow', code }), 'err')
                     return
                 }
                 let office = null
@@ -977,7 +994,7 @@ export default {
         // another order scanned while picking: put this one on hold and open it
         askSwitchOrder(raw) {
             const no = this.order && this.order.number
-            const code = this.source === 'inflow' ? inflowCode(raw) : orderCode(raw)
+            const code = isoCode(raw) || (this.source === 'inflow' ? inflowCode(raw) : orderCode(raw))
             beep(false)
             this.$confirm(this.$tp('Put {no} on hold and open {code}?', { no, code }), this.$tp('Another order'),
                 { confirmButtonText: this.$tp('Put on hold'), cancelButtonText: this.$tp('Keep picking'), type: 'warning', customClass: 'pk-msgbox' })
@@ -1003,8 +1020,9 @@ export default {
             // a label with the plain SKU on a variant line ("16269" → "16269-INCELL")
             if (!hits.length) hits = this.lines.filter(l => l.codes.some(c => c.split('-')[0] === k))
             if (!hits.length) {
-                // an order number (SO-…, also InFlow's SO-261381(PO8021) / BS_111380)
-                if (/^(SO-?\d+.*|BS[-_]?\d+|P\d+|INV-?\d+)$/.test(k)) { this.askSwitchOrder(code); return }
+                // an order number (SO-…, also InFlow's SO-261381(PO8021) / BS_111380,
+                // and our own ISO-10001 from a pick sheet)
+                if (/^(SO-?\d+.*|ISO-*\d+|BS[-_]?\d+|P\d+|INV-?\d+)$/.test(k)) { this.askSwitchOrder(code); return }
                 // not on the order: a line of its own, ordered 0 (user 2026-12-17)
                 this.addExtra(code)
                 return
