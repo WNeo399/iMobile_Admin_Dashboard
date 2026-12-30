@@ -2,7 +2,7 @@
     <div class="inflow-dispatch app-container">
         <div class="od-filters">
             <el-input v-model="query.search" size="small" clearable class="f-search"
-                placeholder="Search invoice / customer / SKU…" prefix-icon="el-icon-search"
+                placeholder="Search number / custom number / customer / SKU…" prefix-icon="el-icon-search"
                 @keyup.enter.native="reload" @clear="reload" />
             <el-select v-model="query.customer" size="small" clearable filterable
                 placeholder="Customer" class="f-customer" @change="reload">
@@ -20,7 +20,11 @@
             </el-select>
             <span class="od-spacer" />
             <span class="od-meta">{{ total.toLocaleString() }} orders</span>
-            <el-button size="small" icon="el-icon-upload2" @click="openUpload">Upload List</el-button>
+            <!-- A dispatch record comes from its sales order (2026-12-30):
+                 New Order makes both; the order can be priced later. -->
+            <el-button v-hasPermi="['inflow:order:create']" size="small" icon="el-icon-plus"
+                title="A dispatch record is made from its sales order — this opens New Order (the prices can come later)"
+                @click="newOrder">New Order</el-button>
             <el-button size="small" icon="el-icon-refresh" @click="load">Refresh</el-button>
             <el-button size="small" type="primary" icon="el-icon-search" @click="reload">Search</el-button>
         </div>
@@ -43,10 +47,12 @@
                          that order's detail dialog opened. -->
                     <el-link v-if="s.row.linkedInvoiceNumber && orderIdOf(s.row)" type="primary" :underline="false"
                         class="od-linked" @click="goOrderDetail(s.row)">
-                        <i class="el-icon-connection" /> {{ s.row.linkedInvoiceNumber }}
+                        <i class="el-icon-connection" /> {{ s.row.linkedInvoiceNumber }}<span
+                            v-if="s.row.linkedCustomNumber" class="od-cust-no" title="The order's custom number"> · {{ s.row.linkedCustomNumber }}</span>
                     </el-link>
                     <div v-else-if="s.row.linkedInvoiceNumber" class="od-linked">
-                        <i class="el-icon-connection" /> {{ s.row.linkedInvoiceNumber }}
+                        <i class="el-icon-connection" /> {{ s.row.linkedInvoiceNumber }}<span
+                            v-if="s.row.linkedCustomNumber" class="od-cust-no" title="The order's custom number"> · {{ s.row.linkedCustomNumber }}</span>
                     </div>
                     <span v-if="!s.row.customerName && !s.row.linkedInvoiceNumber" class="od-dim">
                         {{ s.row.createdBy ? `Uploaded by ${s.row.createdBy}` : 'Manual upload' }}
@@ -57,7 +63,7 @@
                 <template slot-scope="s">{{ dateStr(s.row) }}</template>
             </el-table-column>
             <el-table-column label="Items" width="80" align="right">
-                <template slot-scope="s">{{ (s.row.lineItems || []).length }}</template>
+                <template slot-scope="s">{{ liveCount(s.row) }}</template>
             </el-table-column>
             <el-table-column label="Dispatched" width="130" align="center">
                 <template slot-scope="s">
@@ -77,7 +83,7 @@
                     <el-tag v-else size="mini" :type="dispatchTag(s.row.dispatchStatus)">{{ dispatchLabel(s.row.dispatchStatus) }}</el-tag>
                 </template>
             </el-table-column>
-            <el-table-column label="" width="250" align="center">
+            <el-table-column label="" width="330" align="center">
                 <template slot-scope="s">
                     <el-button size="mini" type="text" icon="el-icon-box" @click="openDispatch(s.row)">Dispatch</el-button>
                     <template v-if="s.row.recordType === 'manual'">
@@ -87,7 +93,13 @@
                             @click="closeDispatch(s.row)">Close</el-button>
                         <el-button v-else-if="s.row.dispatchStatus === 'closed'" size="mini" type="text"
                             icon="el-icon-refresh-left" @click="reopenDispatch(s.row)">Reopen</el-button>
-                        <el-button size="mini" type="text" icon="el-icon-connection" @click="openLink(s.row)">Link</el-button>
+                        <!-- Made from its order: it stays with it. A record made
+                             before 2026-12-30 can still be linked, or get an
+                             (Uninvoiced) order made from it. -->
+                        <el-button v-if="!s.row.fromOrder" size="mini" type="text" icon="el-icon-connection" @click="openLink(s.row)">Link</el-button>
+                        <el-button v-if="!s.row.linkedOrderId" v-hasPermi="['inflow:order:create']" size="mini" type="text"
+                            icon="el-icon-document-add" title="Make an Uninvoiced sales order from this record"
+                            @click="openOrderFrom(s.row)">Create Order</el-button>
                         <el-button size="mini" type="text" icon="el-icon-delete" class="od-del" @click="deleteUpload(s.row)" />
                     </template>
                 </template>
@@ -168,7 +180,7 @@
                 <!-- Remaining / fulfilled filter -->
                 <div class="od-line-filter">
                     <el-radio-group v-model="lineFilter" size="mini">
-                        <el-radio-button label="all">All ({{ (dispatchRecord.lineItems || []).length }})</el-radio-button>
+                        <el-radio-button label="all">All ({{ liveCount(dispatchRecord) }})</el-radio-button>
                         <el-radio-button label="remaining">Remaining ({{ remainingCount }})</el-radio-button>
                         <el-radio-button label="fulfilled">Fulfilled ({{ fulfilledCount }})</el-radio-button>
                     </el-radio-group>
@@ -317,8 +329,14 @@
                             <el-table-column label="Date" min-width="150">
                                 <template slot-scope="b">{{ dateTimeStr(b.row.at) }}</template>
                             </el-table-column>
-                            <el-table-column label="By" min-width="110" show-overflow-tooltip>
-                                <template slot-scope="b">{{ b.row.by || '—' }}</template>
+                            <!-- A batch a PDA pick made (2026-12-30) is tagged: its
+                                 quantities are corrected by picking again. -->
+                            <el-table-column label="By" min-width="140">
+                                <template slot-scope="b">
+                                    {{ b.row.by || '—' }}
+                                    <el-tag v-if="b.row.pick" size="mini" effect="plain" class="od-pick-tag"
+                                        title="Picked on the PDA. To change its quantities, pick the order again (Picking page or Pick Records).">Pick</el-tag>
+                                </template>
                             </el-table-column>
                             <el-table-column label="Lines" width="70" align="right">
                                 <template slot-scope="b">{{ (b.row.lines || []).length }}</template>
@@ -356,14 +374,14 @@
                                     <el-tag v-if="b.row.inventoryAdjustmentId" size="mini" type="success" effect="plain"
                                         :title="'Zoho inventory adjustment ' + b.row.inventoryAdjustmentId">Deducted</el-tag>
                                     <el-tag v-else-if="b.row.inventoryAdjustmentError" size="mini" type="danger" effect="plain"
-                                        :title="b.row.inventoryAdjustmentError">Failed</el-tag>
-                                    <span v-else class="od-dim">—</span>
+                                        :title="b.row.inventoryAdjustmentError + (b.row.pick ? ' — retry it in Pick Records' : '')">Failed</el-tag>
+                                    <span v-else class="od-dim" :title="b.row.inventoryAdjustmentNote || ''">—</span>
                                 </template>
                             </el-table-column>
                             <el-table-column label="" width="190" align="center">
                                 <template slot-scope="b">
                                     <el-button size="mini" type="text" icon="el-icon-printer" @click="openPackingList(dispatchRecord, b.row)">Packing List</el-button>
-                                    <el-button size="mini" type="text" icon="el-icon-edit" @click="openBatchEdit(b.row)">Edit</el-button>
+                                    <el-button v-if="!b.row.pick" size="mini" type="text" icon="el-icon-edit" @click="openBatchEdit(b.row)">Edit</el-button>
                                 </template>
                             </el-table-column>
                         </el-table>
@@ -478,6 +496,7 @@
                     · <b>{{ batchDetailBatch.units }}</b> unit{{ batchDetailBatch.units === 1 ? '' : 's' }}
                     · {{ dateTimeStr(batchDetailBatch.at) }}
                     <template v-if="batchDetailBatch.by"> · by {{ batchDetailBatch.by }}</template>
+                    <template v-if="batchDetailBatch.pick"> · picked on the PDA</template>
                     <template v-if="batchDetailBatch.trackingNo"> · tracking {{ batchDetailBatch.trackingNo }}</template>
                     <template v-if="dispatchRecord && dispatchRecord.faultyCodePrefix"> · faulty prefix <b>{{ dispatchRecord.faultyCodePrefix }}</b></template>
                 </div>
@@ -504,6 +523,12 @@
                         </template>
                     </el-table-column>
                 </el-table>
+                <!-- what the picker took that is not on the order (a
+                     replacement, say): it left with this batch -->
+                <div v-if="(batchDetailBatch.extras || []).length" class="od-bd-extras">
+                    <b>Also picked, not on the order:</b>
+                    <span v-for="(x, i) in batchDetailBatch.extras" :key="i" class="od-bd-extra">{{ x.qty }} × {{ x.sku || x.name }}<template v-if="x.sku && x.name"> — {{ x.name }}</template></span>
+                </div>
             </template>
             <span slot="footer">
                 <el-button size="small" @click="batchDetailVisible = false">Close</el-button>
@@ -572,67 +597,44 @@
             </span>
         </el-dialog>
 
-        <!-- Upload List — create a manual dispatch record from an Excel file -->
-        <el-dialog title="Upload Dispatch List" :visible.sync="uploadVisible" width="600px">
+        <!-- An old record without a sales order gets one (2026-12-30): an
+             Uninvoiced order with the record's lines, priced later. New
+             records are always made from their order (Sales Orders → New
+             Order), so this is only for the ones made before. -->
+        <el-dialog :title="'Create Sales Order — ' + (orderFrom.record ? orderFrom.record.invoiceNumber : '')"
+            :visible.sync="orderFrom.visible" width="580px" :close-on-click-modal="false">
             <div class="od-up-hint">
-                Upload an Excel file with <b>Description</b> and <b>Quantity</b> columns.
-                <b>SKU</b> (iMobile warehouse SKU) and <b>Barcode</b> are optional —
-                lines without a barcode can't be scanned, only recorded by hand.
+                Makes an <b>Uninvoiced</b> sales order from this record's
+                <b>{{ orderFromLines }}</b> line{{ orderFromLines === 1 ? '' : 's' }} (no prices yet) and ties the two together.
+                What was already dispatched stays as it is. Fill in the prices later on Sales Orders.
             </div>
-            <el-form label-width="100px" size="small" class="od-up-form" @submit.native.prevent>
-                <el-form-item label="Sales Order">
-                    <el-select v-model="uploadOrderId" filterable remote clearable
-                        :remote-method="searchUploadOrders" :loading="uploadOrderLoading"
-                        placeholder="Optional — search a sales order to link this record to" style="width:100%"
-                        @change="onUploadOrderPicked">
-                        <el-option v-for="o in uploadOrderOptions" :key="o._id" :value="o._id"
-                            :label="o.invoiceNumber + (o.customerName ? ' — ' + o.customerName : '')" />
-                    </el-select>
+            <el-form label-width="110px" size="small" class="od-up-form" @submit.native.prevent>
+                <el-form-item label="Order number">
+                    <span class="od-of-auto">Next ISO- number</span>
+                    <div class="od-of-hint">Given by the system when the order is made — it can't be changed.</div>
                 </el-form-item>
-                <el-form-item label="Customer">
-                    <el-select v-model="uploadCustomer" filterable clearable
-                        placeholder="Optional — link a customer (auto-set when a sales order is picked)" style="width:100%">
+                <el-form-item label="Custom number">
+                    <el-input v-model="orderFrom.customNumber" maxlength="60" clearable placeholder="Optional" />
+                    <div class="od-of-hint">This record's title, kept as the order's own number. Change it, or clear it for none.</div>
+                </el-form-item>
+                <el-form-item label="Customer" required>
+                    <el-select v-model="orderFrom.customerName" filterable allow-create default-first-option
+                        placeholder="Pick a customer — or type a new name" style="width:100%" @change="onOrderFromCustomer">
                         <el-option v-for="c in customerOptions" :key="c" :label="c" :value="c" />
                     </el-select>
                 </el-form-item>
-                <!-- Oscar Mobile's faulty-item labels need a return-code
-                     prefix (SS-<prefix>-<barcode>) — required for Oscar. -->
-                <el-form-item v-if="isOscarName(uploadCustomer)" label="Faulty Prefix" required>
-                    <el-input v-model="uploadFaultyPrefix"
-                        placeholder="e.g. 310826 — return codes print as SS-<prefix>-<barcode>" />
-                </el-form-item>
-                <el-form-item label="Title" required>
-                    <el-input v-model="uploadInvoiceNo" placeholder="e.g. INV-12345 or PO110960" />
-                </el-form-item>
-                <el-form-item label="File">
-                    <input ref="uploadFile" type="file" accept=".xlsx,.xls,.csv" class="od-up-input" @change="onUploadFile" />
-                    <div class="od-up-pick">
-                        <el-button size="small" icon="el-icon-folder-opened" @click="$refs.uploadFile.click()">Choose File</el-button>
-                        <span class="od-up-file" :class="{ 'od-dim': !uploadFileName }">{{ uploadFileName || 'No file selected' }}</span>
-                    </div>
+                <el-form-item label="Supplier" required>
+                    <el-select v-model="orderFrom.vendor" filterable allow-create default-first-option
+                        placeholder="Pick a supplier — or type a new name" style="width:100%">
+                        <el-option v-for="v in vendorOptions" :key="v" :label="v" :value="v" />
+                    </el-select>
                 </el-form-item>
             </el-form>
-            <template v-if="uploadRows.length">
-                <div class="od-up-count">
-                    <b>{{ uploadRows.length }}</b> line items<template v-if="uploadPendingCount"> · <b>{{ uploadPendingCount }}</b> without SKU (map later)</template><span v-if="uploadSkipped"> · {{ uploadSkipped }} rows skipped</span>
-                </div>
-                <el-table :data="uploadRows.slice(0, 8)" size="mini" border>
-                    <el-table-column label="SKU" width="130" show-overflow-tooltip>
-                        <template slot-scope="s">
-                            <template v-if="s.row.sku">{{ s.row.sku }}</template>
-                            <el-tag v-else size="mini" type="warning">Pending</el-tag>
-                        </template>
-                    </el-table-column>
-                    <el-table-column prop="description" label="Description" min-width="200" show-overflow-tooltip />
-                    <el-table-column prop="quantity" label="Qty" width="70" align="right" />
-                </el-table>
-                <div v-if="uploadRows.length > 8" class="od-up-more">…and {{ uploadRows.length - 8 }} more</div>
-            </template>
             <span slot="footer">
-                <el-button size="small" @click="uploadVisible = false">Cancel</el-button>
-                <el-button type="primary" size="small" :loading="uploadSaving"
-                    :disabled="!uploadRows.length || !uploadInvoiceNo.trim()"
-                    @click="submitUpload">Create Record</el-button>
+                <el-button size="small" @click="orderFrom.visible = false">Cancel</el-button>
+                <el-button type="primary" size="small" :loading="orderFrom.saving"
+                    :disabled="!String(orderFrom.customerName || '').trim() || !String(orderFrom.vendor || '').trim()"
+                    @click="submitOrderFrom">Create Order</el-button>
             </span>
         </el-dialog>
 
@@ -640,10 +642,10 @@
         <el-dialog :title="'Link to Sales Order — ' + (linkRecord ? linkRecord.invoiceNumber : '')"
             :visible.sync="linkVisible" width="680px">
             <div class="od-up-hint">
-                Links are just relationships — the record stays here and the warehouse keeps dispatching
-                from it. Linking a <b>customer</b> lets that customer's portal login follow the dispatch
-                status (useful before the invoice exists); linking a <b>sales order</b> also adopts that
-                order's customer.
+                For a record made before every dispatch came from a sales order. Links are just relationships —
+                the record stays here and the warehouse keeps dispatching from it. Linking a <b>customer</b> lets
+                that customer's portal login follow the dispatch status; linking a <b>sales order</b> also adopts
+                that order's customer.
             </div>
             <div class="od-link-customer">
                 <span class="od-link-label">Customer</span>
@@ -691,7 +693,7 @@
 </template>
 
 <script>
-import { getInflowDispatchPoLines, getInflowDispatchPoLine, getInflowDispatch, createInflowDispatchBatch, updateInflowDispatchBatch, createInflowDispatchUpload, linkInflowDispatchUpload, setInflowDispatchCustomer, setInflowDispatchReturnCode, renameInflowDispatchUpload, deleteInflowDispatchUpload, getInflowOrders, getInflowFilters, saveInflowSkuMapping, setInflowDispatchLineSku, closeInflowDispatch, reopenInflowDispatch } from '@/api/inflow'
+import { getInflowDispatchPoLines, getInflowDispatchPoLine, getInflowDispatch, createInflowDispatchBatch, updateInflowDispatchBatch, createInflowOrderFromDispatch, linkInflowDispatchUpload, setInflowDispatchCustomer, setInflowDispatchReturnCode, renameInflowDispatchUpload, deleteInflowDispatchUpload, getInflowOrders, getInflowFilters, saveInflowSkuMapping, setInflowDispatchLineSku, closeInflowDispatch, reopenInflowDispatch } from '@/api/inflow'
 import { searchProducts } from '@/api/zoho/products/product'
 import { buildPackingListPdf, packingListFileName, buildRemainingListPdf, remainingListFileName } from '@/utils/dispatchPackingListPdf'
 import { buildItemLabelPdf, itemLabelFileName, buildBatchLabelsPdf, batchLabelsFileName, batchLabelCount, isOscarCustomer, buildOscarItemLabelsPdf, buildOscarBarcodeLabelsPdf, buildOscarCardLabelsPdf } from '@/utils/dispatchItemLabelPdf'
@@ -764,19 +766,13 @@ export default {
             // InFlow customer names, for the customer link pickers.
             customerOptions: [],
             customerSaving: false,
-            // Upload List dialog
-            uploadVisible: false,
-            uploadInvoiceNo: '',
-            uploadCustomer: '',
-            // Oscar Mobile return-code prefix (SS-<prefix>-<barcode>).
-            uploadFaultyPrefix: '',
-            uploadOrderId: '',
-            uploadOrderOptions: [],
-            uploadOrderLoading: false,
-            uploadFileName: '',
-            uploadRows: [],
-            uploadSkipped: 0,
-            uploadSaving: false,
+            // suppliers, for the order made from an old record
+            vendorOptions: [],
+            defaultVendor: '',
+            customerVendors: {},
+            // "Create Order" on an old record without one
+            orderFrom: { visible: false, saving: false, record: null, customNumber: '', customerName: '', vendor: '' },
+            orderFromAutoVendor: '',
             // Link dialog
             linkVisible: false,
             linkRecord: null,
@@ -802,8 +798,10 @@ export default {
             const prefix = String(this.returnPrefix.value || '').trim() || '<prefix>'
             return `Printed on each supplier card as SS-<prefix>-<barcode>${li ? `, e.g. SS-${prefix}-${String(li.sku).trim()}` : ''}`
         },
-        uploadPendingCount() {
-            return this.uploadRows.filter(r => !r.sku).length
+        // lines the order made from the old record will get
+        orderFromLines() {
+            const rec = this.orderFrom.record
+            return ((rec && rec.lineItems) || []).filter(li => li && !li.removed && Number(li.quantity) > 0).length
         },
         // Labels "Print All" would produce for the open batch: one per unit,
         // barcode-less lines excluded. (Oscar: ×2 for barcodes, ×1 for cards.)
@@ -835,7 +833,9 @@ export default {
         displayLines() {
             const items = (this.dispatchRecord && this.dispatchRecord.lineItems) || []
             return this.lineOrder
-                .filter(i => items[i])
+                // a line taken off the order stays in the record (so the
+                // other lines keep their place) but is not shown
+                .filter(i => items[i] && !items[i].removed)
                 .filter(i => {
                     if (this.lineFilter === 'remaining') return this.remainingOf(items[i]) > 0
                     if (this.lineFilter === 'fulfilled') return this.remainingOf(items[i]) === 0
@@ -854,7 +854,7 @@ export default {
         },
         fulfilledCount() {
             const items = (this.dispatchRecord && this.dispatchRecord.lineItems) || []
-            return items.filter(li => this.remainingOf(li) === 0).length
+            return items.filter(li => li && !li.removed && this.remainingOf(li) === 0).length
         }
     },
     created() {
@@ -898,6 +898,8 @@ export default {
         onPage(p) { this.query.page = p; this.load() },
         onSize(s) { this.query.pageSize = s; this.query.page = 1; this.load() },
         lineDone(li) { return Number(li.dispatchedQty) >= (Number(li.quantity) || 0) && Number(li.quantity) > 0 },
+        // a record's lines that are still on its order
+        liveCount(rec) { return ((rec && rec.lineItems) || []).filter(li => li && !li.removed).length },
         // The sales-order id behind a row: the row itself for order records,
         // the linked order for manual records (null when unlinked).
         orderIdOf(row) {
@@ -992,7 +994,7 @@ export default {
             const lower = code.toLowerCase()
             const matches = []
             items.forEach((li, idx) => {
-                if (!li) return
+                if (!li || li.removed) return
                 const bySku = li.imbSku && String(li.imbSku).toLowerCase() === lower
                 const byBarcode = li.sku && String(li.sku) === code
                 if (bySku || byBarcode) matches.push(idx)
@@ -1086,7 +1088,13 @@ export default {
                 }
                 this.openPackingList(this.dispatchRecord, r.batch)
             } catch (e) {
-                this.$message.error(this.msg(e, 'Failed to record batch'))
+                if (e && e.response && e.response.status === 409) {
+                    // reported by the request layer; the open copy is stale
+                    this.dispatchVisible = false
+                    this.load()
+                } else {
+                    this.$message.error(this.msg(e, 'Failed to record batch'))
+                }
             } finally {
                 this.batchSaving = false
             }
@@ -1697,123 +1705,70 @@ export default {
             }
             this.packUrl = ''
         },
-        // ── Upload List — manual dispatch record from an Excel file ──
+        // ── Customers / suppliers for the pickers ──
         async loadCustomers() {
             try {
                 const r = await getInflowFilters()
-                if (r && r.success !== false) this.customerOptions = r.customers || []
+                if (r && r.success !== false) {
+                    this.customerOptions = r.customers || []
+                    this.vendorOptions = r.vendorOptions || r.vendors || []
+                    this.defaultVendor = r.defaultVendor || ''
+                    this.customerVendors = r.customerVendors || {}
+                }
             } catch (e) { /* non-fatal — pickers just stay empty */ }
         },
-        openUpload() {
-            this.uploadVisible = true
-            this.uploadInvoiceNo = ''
-            this.uploadCustomer = ''
-            this.uploadFaultyPrefix = ''
-            this.uploadOrderId = ''
-            this.uploadOrderOptions = []
-            this.uploadFileName = ''
-            this.uploadRows = []
-            this.uploadSkipped = 0
-            if (this.$refs.uploadFile) this.$refs.uploadFile.value = ''
-            // Seed the optional order picker with the most recent orders.
-            this.searchUploadOrders('')
+        // ── New Order (2026-12-30) ──
+        // A dispatch record is made from its sales order: this opens Sales
+        // Orders' New Order with "No invoice yet" ticked — the order can be
+        // dispatched now and priced later.
+        newOrder() {
+            this.$router.push({ path: '/inflow/salesOrders', query: { new: 'uninvoiced' } })
         },
-        async searchUploadOrders(q) {
-            this.uploadOrderLoading = true
-            try {
-                const r = await getInflowOrders({ page: 1, pageSize: 10, search: String(q || '').trim() })
-                if (r && r.success !== false) this.uploadOrderOptions = r.rows || []
-            } catch (e) { /* non-fatal — picker just stays empty */ }
-            finally { this.uploadOrderLoading = false }
-        },
-        // Picking an order auto-fills the invoice # with its order number
-        // and selects the order's customer (both still editable). Clearing
-        // the pick leaves the fields untouched.
-        onUploadOrderPicked(orderId) {
-            if (!orderId) return
-            const o = this.uploadOrderOptions.find(x => x._id === orderId)
-            if (!o) return
-            if (o.invoiceNumber) this.uploadInvoiceNo = o.invoiceNumber
-            if (o.customerName) this.uploadCustomer = o.customerName
-        },
-        async onUploadFile(e) {
-            const file = e.target.files && e.target.files[0]
-            if (!file) return
-            this.uploadFileName = file.name
-            this.uploadRows = []
-            this.uploadSkipped = 0
-            try {
-                const XLSX = await import('xlsx')
-                const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' })
-                const sheet = wb.Sheets[wb.SheetNames[0]]
-                const rows = sheet ? XLSX.utils.sheet_to_json(sheet, { defval: '' }) : []
-                if (!rows.length) { this.$message.warning('The file has no data rows.'); return }
-                const headers = Object.keys(rows[0])
-                const key = (name) => headers.find(h => String(h).trim().toLowerCase() === name)
-                const barcodeKey = key('barcode')
-                const skuKey = key('sku')
-                const descKey = key('description')
-                const qtyKey = key('quantity')
-                // Only Description and Quantity columns are required — SKU
-                // and Barcode are both fully optional. Rows without them
-                // import as description-only lines (recordable by hand, not
-                // scannable). Name every required column that's missing.
-                const missing = [
-                    !descKey && '"Description"',
-                    !qtyKey && '"Quantity"'
-                ].filter(Boolean)
-                if (missing.length) {
-                    this.$message.warning(`The file is missing the ${missing.join(', ')} column${missing.length > 1 ? 's' : ''}.`)
-                    return
-                }
-                const parsed = []
-                let skipped = 0
-                for (const r of rows) {
-                    // SKU cells can be numbers or carry stray whitespace /
-                    // newlines in real files — normalise hard.
-                    const sku = skuKey ? String(r[skuKey] == null ? '' : r[skuKey]).trim() : ''
-                    const barcode = barcodeKey ? String(r[barcodeKey] == null ? '' : r[barcodeKey]).trim() : ''
-                    const description = String(r[descKey] == null ? '' : r[descKey]).trim()
-                    const quantity = Number(r[qtyKey])
-                    if ((!sku && !barcode && !description) || !isFinite(quantity) || quantity <= 0) { skipped++; continue }
-                    parsed.push({ sku, quantity, barcode, description })
-                }
-                if (!parsed.length) { this.$message.warning('No usable rows — every row needs a positive Quantity and a SKU, Barcode or Description.'); return }
-                this.uploadRows = parsed
-                this.uploadSkipped = skipped
-            } catch (err) {
-                this.$message.error('Could not read the Excel file.')
+        // ── An old record without an order: make its (Uninvoiced) order ──
+        openOrderFrom(row) {
+            const customerName = row.customerName || ''
+            this.orderFrom = {
+                visible: true, saving: false, record: row, customNumber: String(row.invoiceNumber || '').trim().slice(0, 60), customerName,
+                vendor: this.vendorFor(customerName)
             }
+            this.orderFromAutoVendor = this.orderFrom.vendor
         },
-        async submitUpload() {
-            const invoiceNumber = this.uploadInvoiceNo.trim()
-            if (!invoiceNumber || !this.uploadRows.length) return
-            if (this.isOscarName(this.uploadCustomer) && !this.uploadFaultyPrefix.trim()) {
-                this.$message.warning('Oscar Mobile needs a faulty-code prefix — return codes print as SS-<prefix>-<barcode>.')
-                return
-            }
-            this.uploadSaving = true
+        // the customer's default vendor, else the general default
+        vendorFor(customerName) {
+            const key = String(customerName || '').trim().toLowerCase()
+            return (key && (this.customerVendors || {})[key]) || this.defaultVendor || ''
+        },
+        // a supplier picked by hand stays; the one filled in follows the customer
+        onOrderFromCustomer() {
+            const f = this.orderFrom
+            if (String(f.vendor || '').trim() && f.vendor !== this.orderFromAutoVendor) return
+            f.vendor = this.orderFromAutoVendor = this.vendorFor(f.customerName)
+        },
+        async submitOrderFrom() {
+            const f = this.orderFrom
+            if (!f.record || f.saving) return
+            f.saving = true
             try {
-                const r = await createInflowDispatchUpload({
-                    invoiceNumber,
-                    rows: this.uploadRows,
-                    orderId: this.uploadOrderId || undefined,
-                    customerName: this.uploadCustomer || undefined,
-                    faultyCodePrefix: this.uploadFaultyPrefix.trim() || undefined
+                const r = await createInflowOrderFromDispatch(f.record._id, {
+                    // '' = no custom number (left out, the record's title is used)
+                    customNumber: String(f.customNumber || '').replace(/\s+/g, ' ').trim(),
+                    customerName: String(f.customerName || '').trim(),
+                    vendor: String(f.vendor || '').trim()
                 })
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
-                const bits = [`Dispatch record ${invoiceNumber} created — ${r.lines} line items`]
-                if (r.mappingsSaved) bits.push(`${r.mappingsSaved} SKU mapping${r.mappingsSaved === 1 ? '' : 's'} saved`)
-                if (r.unmappedLines) bits.push(`${r.unmappedLines} line${r.unmappedLines === 1 ? '' : 's'} to map`)
-                if (r.linkedInvoiceNumber) bits.push(`linked to ${r.linkedInvoiceNumber}`)
-                if (r.customerName) bits.push(`customer ${r.customerName}`)
-                this.$message.success(bits.join(', '))
-                this.uploadVisible = false
-                this.reload()
+                this.$message({
+                    type: 'success', duration: 7000, showClose: true,
+                    message: `Order ${r.invoiceNumber} created (Uninvoiced, ${r.lines} line${r.lines === 1 ? '' : 's'})` +
+                        (r.customNumber ? ` — custom number ${r.customNumber}` : '') +
+                        '. Fill in its prices on Sales Orders.'
+                })
+                f.visible = false
+                this.load()
             } catch (e) {
-                this.$message.error(this.msg(e, 'Failed to create dispatch record'))
+                // a refused save is reported by the request layer
+                if (!(e && (e.isAxiosError || typeof e === 'string'))) this.$message.error(this.msg(e, 'Failed to create the sales order'))
             } finally {
-                this.uploadSaving = false
+                f.saving = false
             }
         },
         // ── Link a manual record to a real sales order ────────────────
@@ -2018,6 +1973,9 @@ export default {
 .od-scan-row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .od-line-filter { display: flex; align-items: center; margin-bottom: 8px; }
 .od-scan-input { flex: 1; max-width: 460px; }
+.od-pick-tag { margin-left: 4px; }
+.od-bd-extras { margin-top: 10px; font-size: 13px; color: #606266; line-height: 1.8; }
+.od-bd-extra { display: inline-block; margin-left: 10px; padding: 0 8px; background: #fdf6ec; border-radius: 3px; color: #8a5a00; }
 .od-batch-units { font-size: 13px; color: #606266; margin-right: 4px; white-space: nowrap; }
 .od-batch-qty { width: 110px; }
 .od-tab-count { color: #909399; font-weight: normal; }
@@ -2028,13 +1986,12 @@ export default {
 .od-pack-frame { width: 100%; height: 100%; border: none; display: block; }
 .od-up-hint { font-size: 13px; color: #606266; line-height: 1.6; margin-bottom: 12px; }
 .od-up-form ::v-deep .el-form-item__label { white-space: nowrap; }
-.od-up-input { display: none; }
+.od-of-hint { font-size: 12px; color: #909399; line-height: 1.4; margin-top: 2px; }
+.od-of-auto { font-weight: 600; color: #303133; }
+/* the linked order's custom number, after its number */
+.od-cust-no { color: #606266; }
 // Batch detail dialog header line.
 .od-bd-meta { font-size: 13px; color: #606266; margin-bottom: 10px; b { color: #303133; } }
-.od-up-pick { display: flex; align-items: center; gap: 10px; }
-.od-up-file { font-size: 12px; color: #303133; }
-.od-up-count { font-size: 12px; color: #606266; margin-bottom: 8px; }
-.od-up-more { font-size: 12px; color: #909399; margin-top: 6px; }
 .od-link-search { display: flex; gap: 8px; margin-bottom: 10px; }
 .od-track-cell { display: flex; align-items: center; gap: 4px; }
 .od-track-cell .el-input { flex: 1; }

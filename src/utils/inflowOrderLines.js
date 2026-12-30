@@ -1,0 +1,96 @@
+// Lines of a dashboard-made InFlow sales order, as the "Edit order" dialog
+// works on them (2026-12-30). Pure functions — no component state — so the
+// rules read in one place and match PUT /inflow/salesorders/:id/lines:
+// a quantity can't go under what is dispatched, a line with a dispatch can't
+// be removed or become another item, a price is 0 or more.
+
+export const round2 = (v) => Math.round(Number(v) * 100) / 100
+
+// " $1,925.00 " → 1925; blank or junk → 0
+export function lineNum(v) {
+    const n = Number(String(v == null ? '' : v).replace(/[^0-9.\-]/g, ''))
+    return isFinite(n) ? n : 0
+}
+
+const text = (v) => String(v == null ? '' : v).trim()
+
+// One editable row from an order line (GET /inflow/salesorders/:id gives each
+// line its lineKey and dispatchedQty), or a blank new one.
+export function editRow(li) {
+    if (!li) {
+        return { key: '', sku: '', imbSku: '', description: '', quantity: '', unitPrice: '', dispatched: 0, from: null, autoPrice: null }
+    }
+    const from = {
+        sku: text(li.sku), imbSku: text(li.imbSku), description: text(li.description),
+        quantity: Number(li.quantity) || 0, unitPrice: round2(li.unitPrice || 0)
+    }
+    return {
+        key: li.lineKey || '',
+        sku: from.sku, imbSku: from.imbSku, description: from.description,
+        quantity: String(from.quantity), unitPrice: from.unitPrice.toFixed(2),
+        dispatched: Number(li.dispatchedQty) || 0,
+        from, autoPrice: null
+    }
+}
+
+export const rowHasName = (r) => !!(text(r.sku) || text(r.imbSku) || text(r.description))
+// a new row nothing was typed in: left out when saving
+export const rowBlank = (r) => !r.key && !rowHasName(r) && !text(r.quantity) && !text(r.unitPrice)
+
+// What is wrong with a row ('' = fine). Only one reason at a time.
+export function rowError(r) {
+    if (rowBlank(r)) return ''
+    if (!rowHasName(r)) return 'Needs a description, a barcode or a SKU'
+    const q = lineNum(r.quantity)
+    if (!(q > 0)) return 'The quantity must be above 0'
+    if (q < r.dispatched) return `${r.dispatched} already dispatched — the quantity can't be less`
+    const p = text(r.unitPrice) === '' ? 0 : Number(text(r.unitPrice).replace(/[$,\s]/g, ''))
+    if (!isFinite(p) || p < 0) return 'The price must be 0 or more'
+    return ''
+}
+export const qtyBad = (r) => !rowBlank(r) && (!(lineNum(r.quantity) > 0) || lineNum(r.quantity) < r.dispatched)
+export const priceBad = (r) => {
+    if (rowBlank(r)) return false
+    const p = text(r.unitPrice) === '' ? 0 : Number(text(r.unitPrice).replace(/[$,\s]/g, ''))
+    return !isFinite(p) || p < 0
+}
+
+export const rowPrice = (r) => round2(lineNum(r.unitPrice))
+export const rowSub = (r) => round2(lineNum(r.quantity) * rowPrice(r))
+
+// new / changed / '' for a row, against the order as it was opened
+export function rowState(r) {
+    if (rowBlank(r)) return ''
+    if (!r.from) return 'new'
+    const f = r.from
+    return text(r.sku) !== f.sku || text(r.imbSku) !== f.imbSku || text(r.description) !== f.description ||
+        lineNum(r.quantity) !== f.quantity || rowPrice(r) !== f.unitPrice ? 'changed' : ''
+}
+
+// The body's line list: every row that is not a blank new one.
+export function linesPayload(rows) {
+    return rows.filter(r => !rowBlank(r)).map(r => ({
+        ...(r.key ? { key: r.key } : {}),
+        sku: text(r.sku), imbSku: text(r.imbSku), description: text(r.description),
+        quantity: lineNum(r.quantity), unitPrice: rowPrice(r)
+    }))
+}
+
+export function totalsOf(rows, includeTax) {
+    const subtotal = round2(rows.filter(r => !rowBlank(r)).reduce((s, r) => s + rowSub(r), 0))
+    const tax = includeTax ? round2(subtotal * 0.1) : 0
+    return { subtotal, tax, totalAmount: round2(subtotal + tax) }
+}
+
+// One entry of the order's lineEdits, in words: "1 line added, 2 changed".
+export function editSummary(e) {
+    if (!e) return ''
+    const n = (list) => (Array.isArray(list) ? list.length : 0)
+    const bits = []
+    if (n(e.added)) bits.push(`${n(e.added)} line${n(e.added) === 1 ? '' : 's'} added`)
+    if (n(e.removed)) bits.push(`${n(e.removed)} removed`)
+    if (n(e.changed)) bits.push(`${n(e.changed)} changed`)
+    if (e.invoiced) bits.push('marked as invoiced')
+    if (!bits.length) bits.push('GST changed')
+    return bits.join(', ')
+}

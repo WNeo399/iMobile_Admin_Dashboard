@@ -85,7 +85,11 @@ export function buildPackingListPdf({ record, batch }) {
     let y = header(page)
     doc.setFontSize(10)
 
-    const lines = batch.lines || []
+    // a pick's batch also carries what was picked that is not on the order
+    // (2026-12-30): it is in the box, so it is on the list — marked
+    const extras = (batch.extras || []).map(x => ({ imbSku: x.sku || '', sku: '', description: `${x.name || x.sku || ''} (not on the order)`.trim(), qty: x.qty }))
+    const extraUnits = extras.reduce((s, l) => s + (Number(l.qty) || 0), 0)
+    const lines = (batch.lines || []).concat(extras)
     lines.forEach((l, i) => {
         const descLines = doc.splitTextToSize(l.description || '—', DESC_W)
         const rowH = Math.max(16, descLines.length * 12 + 4)
@@ -116,7 +120,7 @@ export function buildPackingListPdf({ record, batch }) {
     y += 18
     doc.setFontSize(11)
     doc.setFont('helvetica', 'bold')
-    doc.text(`Total units: ${batch.units != null ? batch.units : lines.reduce((s, l) => s + (Number(l.qty) || 0), 0)}`, COL.qtyRight, y, { align: 'right' })
+    doc.text(`Total units: ${batch.units != null ? Number(batch.units) + extraUnits : lines.reduce((s, l) => s + (Number(l.qty) || 0), 0)}`, COL.qtyRight, y, { align: 'right' })
     doc.setFont('helvetica', 'normal')
 
     return doc

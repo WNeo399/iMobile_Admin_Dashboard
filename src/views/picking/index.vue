@@ -111,7 +111,7 @@
                 <div class="pk-section">{{ $tp('Which order?') }}</div>
                 <button v-for="c in candidates" :key="c.source + c.id" type="button" class="pk-cand" @click.stop="choose(c)">
                     <div><b>{{ c.number }}</b> <span :class="['pk-src', c.source]">{{ c.source === 'zoho' ? 'Zoho' : 'InFlow' }}</span></div>
-                    <div class="pk-muted"><template v-if="c.customer">{{ c.customer }} · </template>{{ c.date }}</div>
+                    <div class="pk-muted"><template v-if="c.customer">{{ c.customer }} · </template><template v-if="c.customNumber">{{ c.customNumber }} · </template>{{ c.date }}</div>
                     <div v-if="c.lastPick" class="pk-warn">{{ $tp('Picked by {by} at {t}', { by: c.lastPick.by, t: dateTime(c.lastPick.at) }) }}</div>
                     <div v-if="c.picking && c.picking.by === myName" class="pk-warn">{{ $tp('Your unfinished pick since {t}', { t: time(c.picking.at) }) }}</div>
                     <div v-else-if="c.picking && c.picking.locked" class="pk-warn"><i class="el-icon-lock" /> {{ $tp('Locked — {by} is picking it since {t}', { by: c.picking.by, t: time(c.picking.at) }) }}</div>
@@ -135,7 +135,7 @@
                         <span class="pk-count">{{ pickedUnits }} / {{ orderedUnits }}<template v-if="shortUnits"> · <span class="pk-warn">{{ $tp('{n} short', { n: shortUnits }) }}</span></template><template v-if="overUnits"> · <span class="pk-warn">{{ $tp('{n} more than ordered', { n: overUnits }) }}</span></template><template v-if="extraUnits"> · <span class="pk-warn">{{ $tp('{n} not on order', { n: extraUnits }) }}</span></template></span>
                     </div>
                     <div class="pk-progress"><span :style="{ width: progress + '%' }" /></div>
-                    <div class="pk-muted pk-ellipsis"><template v-if="order.customer">{{ order.customer }} · </template>{{ $tp('Started {t}', { t: time(startedAt) }) }}</div>
+                    <div class="pk-muted pk-ellipsis"><template v-if="order.customer">{{ order.customer }} · </template><template v-if="order.customNumber">{{ order.customNumber }} · </template>{{ $tp('Started {t}', { t: time(startedAt) }) }}</div>
                 </div>
                 <!-- picked again (2026-12-24): the submitted record, its counts filled in -->
                 <div v-if="again" class="pk-again">
@@ -263,6 +263,9 @@
                 </div>
                 <!-- InFlow: the picked stock leaves Zoho too (2026-12-17) -->
                 <p v-if="doneZoho" :class="['pk-zoho', doneZoho.cls]"><i :class="doneZoho.icon" /> {{ doneZoho.text }}</p>
+                <!-- an order made in the dashboard: the pick is a batch of its
+                     dispatch record (2026-12-30) -->
+                <p v-if="doneDispatch" :class="['pk-zoho', doneDispatch.cls]"><i :class="doneDispatch.icon" /> {{ doneDispatch.text }}</p>
                 <button type="button" class="pk-btn pk-primary" @click.stop="reset">{{ $tp('Next order') }}</button>
             </main>
 
@@ -467,6 +470,16 @@ export default {
             if (a.status === 'skipped') return { cls: unlinked ? 'pk-warn' : 'pk-muted', icon: 'el-icon-info', text: this.$tp('Nothing to deduct in Zoho') + extra }
             if (a.status === 'failed') return { cls: 'pk-zoho-err', icon: 'el-icon-warning', text: this.$tp('Zoho stock NOT deducted — a supervisor can retry in Pick Records') }
             return { cls: 'pk-warn', icon: 'el-icon-loading', text: this.$tp('Zoho stock is still being deducted — see Pick Records') }
+        },
+        // an order picked from its dispatch record (2026-12-30): what the
+        // submit did there — a new batch, or a change to this pick's batches
+        doneDispatch() {
+            const s = this.done && this.done.dispatchSync
+            if (!s) return null
+            if (s.status === 'failed') return { cls: 'pk-zoho-err', icon: 'el-icon-warning', text: this.$tp('Order Dispatch NOT updated — tell a supervisor') }
+            if (s.status !== 'done' || s.unchanged) return null
+            if (s.created) return { cls: 'pk-ok', icon: 'el-icon-box', text: this.$tp('Recorded as dispatch batch #{n}', { n: s.batchNo }) }
+            return { cls: 'pk-ok', icon: 'el-icon-box', text: this.$tp('Order Dispatch updated') }
         },
         // a re-submit (2026-12-24): which pick of the order, and what changed
         doneChanges() {
@@ -738,12 +751,30 @@ export default {
         },
         // InFlow (user 2026-12-17): asked from the office InFlow server, which
         // only the office network reaches; the order is then kept on our server
-        // for the pick (it can't reach the office one itself)
+        // for the pick (it can't reach the office one itself).
+        // Our own server is asked first (2026-12-30): an order made in the
+        // dashboard — the number on its printed pick sheet — is there with its
+        // dispatch record, and its pick becomes a batch of that record. Only a
+        // number we don't have goes to the office server, as before.
         async findInflow(code) {
             const numbers = inflowNumbers(code)
             this.loading = this.$tp('Searching {src} for {code}…', { src: 'InFlow', code: numbers[0] })
             this.busy = true
             try {
+                const own = await findPickOrder(code, 'inflow')
+                const c = (own && own.candidates) || []
+                if (c.length === 1) { await this.choose(c[0]); return }
+                if (c.length > 1) {
+                    beep(true)
+                    this.candidates = c
+                    this.screen = 'choose'
+                    return
+                }
+                if (own && own.closed && own.closed.length) {
+                    beep(false)
+                    this.say(this.$tp('{no} is closed in Order Dispatch — it must be reopened there first', { no: own.closed[0] }), 'err')
+                    return
+                }
                 let office = null
                 for (const n of numbers) {
                     office = await getOfficeInflowOrder(n)

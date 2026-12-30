@@ -1,0 +1,119 @@
+<template>
+    <!-- New customer from Sales Orders → New Order (user ask 2026-12-29): the
+         same details as InFlow → Customer's New Customer, saved the same way
+         (POST /inflow/customers). The order's own dialog stays open behind. -->
+    <el-dialog title="New Customer" :visible="visible" width="580px" top="8vh" append-to-body
+        :close-on-click-modal="false" @open="reset" @update:visible="v => $emit('update:visible', v)">
+        <el-form :model="form" label-width="116px" size="small" class="nc-form" @submit.native.prevent>
+            <el-form-item label="Name" required>
+                <el-input ref="name" v-model="form.name" maxlength="200" placeholder="Customer name" @keyup.enter.native="save" />
+            </el-form-item>
+            <el-form-item label="Phone">
+                <el-input v-model="form.phone" maxlength="60" placeholder="Phone number" />
+            </el-form-item>
+            <el-form-item label="Email">
+                <el-input v-model="form.email" maxlength="200" placeholder="name@example.com" />
+            </el-form-item>
+            <el-form-item label="Price List">
+                <el-select v-model="form.priceList" clearable placeholder="No price list" class="nc-pl">
+                    <el-option v-for="p in priceLists" :key="p.key" :label="p.label" :value="p.key" />
+                </el-select>
+                <div class="nc-hint">One of the Zoho Inventory price lists. It fills a line's Unit Price in the order (ex GST).</div>
+            </el-form-item>
+            <el-form-item label="Default Vendor">
+                <el-select v-model="form.defaultVendor" clearable filterable class="nc-full"
+                    :placeholder="generalVendor ? generalVendor + ' (default)' : 'No default vendor'">
+                    <el-option v-for="v in vendorOptions" :key="v" :label="v" :value="v" />
+                </el-select>
+                <div class="nc-hint">The supplier New Order starts with for this customer. Left blank, it is {{ generalVendor ? 'the default vendor, ' + generalVendor : 'the vendor marked Default on InFlow → Vendor' }}.</div>
+            </el-form-item>
+            <el-form-item label="Address">
+                <el-input v-model="form.address" type="textarea" :rows="2" maxlength="500" placeholder="Address" />
+            </el-form-item>
+            <el-form-item label="Remark">
+                <el-input v-model="form.remark" type="textarea" :rows="2" maxlength="2000" placeholder="Notes about this customer" />
+            </el-form-item>
+        </el-form>
+        <span slot="footer">
+            <el-button size="small" @click="$emit('update:visible', false)">Cancel</el-button>
+            <el-button type="primary" size="small" :loading="saving" @click="save">Add Customer</el-button>
+        </span>
+    </el-dialog>
+</template>
+
+<script>
+import { createInflowCustomer } from '@/api/inflow'
+
+// The four Zoho Inventory price lists (the backend's CUSTOMER_PRICE_LISTS).
+const PRICE_LISTS = [
+    { key: 'platinum', label: 'Platinum' },
+    { key: 'vip', label: 'VIP' },
+    { key: 'svip', label: 'SVIP' },
+    { key: 'wholesale', label: 'Wholesale' }
+]
+const BLANK = { name: '', phone: '', email: '', address: '', remark: '', priceList: '', defaultVendor: '' }
+
+export default {
+    name: 'InflowNewCustomerDialog',
+    props: {
+        visible: { type: Boolean, default: false },
+        // a name already typed in the order's Customer box
+        name: { type: String, default: '' },
+        vendorOptions: { type: Array, default: () => [] },
+        // the vendor a customer without its own gets
+        generalVendor: { type: String, default: '' }
+    },
+    data() {
+        return { priceLists: PRICE_LISTS, form: { ...BLANK }, saving: false }
+    },
+    methods: {
+        reset() {
+            this.form = { ...BLANK, name: this.name || '' }
+            this.saving = false
+            this.$nextTick(() => { if (this.$refs.name) this.$refs.name.focus() })
+        },
+        async save() {
+            if (this.saving) return
+            const f = this.form
+            const data = {
+                name: String(f.name || '').replace(/\s+/g, ' ').trim(),
+                phone: String(f.phone || '').trim(),
+                email: String(f.email || '').trim(),
+                address: String(f.address || '').trim(),
+                remark: String(f.remark || '').trim(),
+                priceList: f.priceList || '',
+                defaultVendor: f.defaultVendor || ''
+            }
+            if (!data.name) { this.$message.warning("Type the customer's name."); return }
+            if (data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) {
+                this.$message.warning("That email address doesn't look right.")
+                return
+            }
+            this.saving = true
+            try {
+                const r = await createInflowCustomer(data)
+                if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                const customer = { ...data, ...(r.customer || {}) }
+                this.$message.success(`Customer ${customer.name} added`)
+                this.$emit('created', customer)
+                this.$emit('update:visible', false)
+            } catch (e) {
+                // a refused save (e.g. the name is taken) is reported by the request layer
+                if (!(e && (e.isAxiosError || typeof e === 'string'))) {
+                    this.$message.error((e && e.message) || 'Failed to add the customer')
+                }
+            } finally {
+                this.saving = false
+            }
+        }
+    }
+}
+</script>
+
+<style lang="scss" scoped>
+.nc-form ::v-deep .el-form-item { margin-bottom: 14px; }
+.nc-form ::v-deep .el-textarea__inner { font-family: inherit; }
+.nc-pl { width: 200px; }
+.nc-full { width: 100%; }
+.nc-hint { font-size: 12px; color: #909399; line-height: 1.5; margin-top: 4px; word-break: normal; }
+</style>

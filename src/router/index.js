@@ -871,6 +871,19 @@ export const moduleRoutes = [
           icon: "el-icon-user",
           permissions: ["inflow:customer:view"]
         }
+      },
+      {
+        // Each vendor's details for the invoices drawn in the dashboard
+        // (address, contacts, bank details) + new vendors for New Order
+        // (2026-12-29).
+        path: "vendors",
+        component: (resolve) => require(["@/views/inflow/vendors"], resolve),
+        name: "InflowVendors",
+        meta: {
+          title: "Vendor",
+          icon: "el-icon-office-building",
+          permissions: ["inflow:order:view"]
+        }
       }
     ]
   },

@@ -104,6 +104,12 @@ export function retryPickAdjustment(id) {
   return request({ url: `/picking/records/${id}/zoho-adjust`, method: 'post' })
 }
 
+// write a submitted pick to its order's dispatch record again (2026-12-30) —
+// when that failed at the submit; changes nothing if it is already there
+export function retryPickDispatchSync(id) {
+  return request({ url: `/picking/records/${id}/dispatch-sync`, method: 'post' })
+}
+
 export function getMyPicks() {
   return request({ url: '/picking/mine', method: 'get' })
 }

@@ -66,6 +66,8 @@
                     <el-tag v-if="s.row.totals && s.row.totals.extra" size="mini" type="warning" effect="plain" class="pr-zoho">{{ $tp('{n} not on order', { n: s.row.totals.extra }) }}</el-tag>
                     <!-- InFlow: the Zoho stock deduction (2026-12-17) -->
                     <el-tag v-if="zohoOf(s.row)" size="mini" effect="plain" :type="zohoOf(s.row).type" :title="zohoOf(s.row).title" class="pr-zoho">{{ zohoOf(s.row).label }}</el-tag>
+                    <!-- its dispatch record was not updated (2026-12-30): retried in the detail -->
+                    <el-tag v-if="dispatchFailed(s.row)" size="mini" type="danger" effect="plain" class="pr-zoho">{{ $tp('Dispatch not updated') }}</el-tag>
                     <!-- an open pick locks its order: a supervisor can free it -->
                     <el-button v-if="s.row.status === 'picking' && canRelease" size="mini" type="text" icon="el-icon-unlock" class="pr-release"
                         :loading="releasing === s.row._id" @click.stop="release(s.row)">{{ $tp('Release') }}</el-button>
@@ -133,6 +135,19 @@
                         {{ $tp('Picked again by {by} at {t}, not submitted', { by: x.picker, t: fmt(x.at, true) }) }} — {{ x.note }}
                     </div>
                 </div>
+                <!-- an order made in the dashboard: the pick is a batch of its
+                     dispatch record in Order Dispatch (2026-12-30) -->
+                <div v-if="detail.dispatchId && detail.status === 'submitted'" class="pr-zbox">
+                    <div class="pr-zhead">
+                        <b>{{ $tp('Order Dispatch record') }}:</b>
+                        <el-tag v-if="dispatchOf(detail)" size="mini" :type="dispatchOf(detail).type">{{ dispatchOf(detail).label }}</el-tag>
+                        <a v-if="canSeeDispatch" class="pr-link pr-go" @click="openDispatch(detail)">{{ $tp('Open in Order Dispatch') }}</a>
+                        <el-button v-if="canAdjust && dispatchFailed(detail)" size="mini" type="primary" plain icon="el-icon-refresh" :loading="syncing === detail._id" @click="retryDispatch(detail)">
+                            {{ $tp('Update Order Dispatch') }}
+                        </el-button>
+                    </div>
+                    <div v-if="dispatchFailed(detail) && detail.dispatchSync" class="pr-zerr">{{ detail.dispatchSync.error }}</div>
+                </div>
                 <!-- InFlow picks deduct the picked stock in Zoho (2026-12-17) -->
                 <div v-if="detail.source === 'inflow' && detail.status === 'submitted'" class="pr-zbox">
                     <div class="pr-zhead">
@@ -173,7 +188,7 @@
 </template>
 
 <script>
-import { listPickRecords, getPickRecord, releasePick, retryPickAdjustment } from '@/api/picking'
+import { listPickRecords, getPickRecord, releasePick, retryPickAdjustment, retryPickDispatchSync } from '@/api/picking'
 
 // the first day of the last n days (today counts as one), Melbourne time like
 // the records' own `day` (YYYY-MM-DD)
@@ -201,7 +216,8 @@ export default {
             detail: null,
             detailOpen: false,
             releasing: '',
-            adjusting: ''
+            adjusting: '',
+            syncing: ''
         }
     },
     computed: {
@@ -222,6 +238,10 @@ export default {
         },
         canAdjust() {
             return this.$auth.hasPermi('pick:record:adjust')
+        },
+        // the link to Order Dispatch only for those who can open that page
+        canSeeDispatch() {
+            return this.$auth.hasPermi('inflow:order:view')
         }
     },
     created() {
@@ -267,6 +287,37 @@ export default {
             if (a.status === 'skipped') return { type: 'info', label: this.$tp('Zoho: nothing to deduct'), title: unlinked ? this.$tp('{n} lines not in Zoho', { n: unlinked }) : '' }
             if (a.status === 'failed') return { type: 'danger', label: this.$tp('Zoho failed'), title: a.error || '' }
             return { type: 'warning', label: this.$tp('Zoho pending'), title: '' }
+        },
+        // a pick of an order with a dispatch record (2026-12-30): what its
+        // last submit did there
+        dispatchOf(r) {
+            const s = r && r.dispatchSync
+            if (!s) return { type: 'warning', label: this.$tp('Not updated') }
+            if (s.status === 'failed') return { type: 'danger', label: this.$tp('Not updated') }
+            if (s.batchNo) return { type: 'success', label: this.$tp('Batch #{n}', { n: s.batchNo }) }
+            return { type: 'info', label: this.$tp('Order Dispatch updated') }
+        },
+        dispatchFailed(r) {
+            return !!r && !!r.dispatchId && r.status === 'submitted' && (!r.dispatchSync || r.dispatchSync.status === 'failed')
+        },
+        openDispatch(r) {
+            this.detail = null
+            this.$router.push({ path: '/inflow/orderDispatch', query: { search: r.orderNumber } })
+        },
+        async retryDispatch(row) {
+            this.syncing = row._id
+            try {
+                const r = await retryPickDispatchSync(row._id)
+                this.detail = r.record
+                const s = r.record.dispatchSync || {}
+                if (s.status === 'done') this.$message.success(this.$tp('Order Dispatch updated for {no}', { no: row.orderNumber }))
+                else this.$message.error(s.error || this.$tp('Not updated'))
+                this.load()
+            } catch (e) {
+                // a refused request is already reported by the request layer
+            } finally {
+                this.syncing = ''
+            }
         },
         // times the record was submitted (records from before 2026-12-24: once)
         submitCount(r) {
@@ -382,5 +433,6 @@ export default {
 .pr-sub { color: #606266; }
 .pr-sub .pr-zitem { margin-left: 10px; margin-right: 0; }
 .pr-link { color: #1890ff; }
+.pr-go { cursor: pointer; }
 .pr-link:hover { text-decoration: underline; }
 </style>

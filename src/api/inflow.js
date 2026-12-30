@@ -11,6 +11,12 @@ export function createInflowOrder(data) {
   return request({ url: '/inflow/salesorders', method: 'post', data })
 }
 
+// The order number New Order starts with: the next ISO- number (a look —
+// the number is taken when the order is saved).
+export function getInflowNextOrderNumber() {
+  return request({ url: '/inflow/salesorders/next-number', method: 'get' })
+}
+
 export function getInflowOrder(id) {
   return request({ url: `/inflow/salesorders/${id}`, method: 'get' })
 }
@@ -19,9 +25,19 @@ export function getInflowOrder(id) {
 export function updateInflowInvoiceNumber(id, invoiceNumber) {
   return request({ url: `/inflow/salesorders/${id}/invoice-number`, method: 'put', data: { invoiceNumber } })
 }
+// The order's custom number (2026-12-30): optional, the user's own number; '' removes it.
+export function updateInflowCustomNumber(id, customNumber) {
+  return request({ url: `/inflow/salesorders/${id}/custom-number`, method: 'put', data: { customNumber } })
+}
 // Line prices of an unpaid order (2026-12-18): { lines: [{ index, sku, unitPrice }], includeTax }
 export function updateInflowOrderPrices(id, data) {
   return request({ url: `/inflow/salesorders/${id}/prices`, method: 'put', data })
+}
+// Change a dashboard-made order until it has a payment (2026-12-30): the whole
+// new line list { updatedAt, lines: [{ key?, sku, imbSku, description, quantity,
+// unitPrice }], includeTax, invoice?, invoiceDate? }. Its dispatch record follows.
+export function updateInflowOrderLines(id, data) {
+  return request({ url: `/inflow/salesorders/${id}/lines`, method: 'put', data, timeout: 60000 })
 }
 // The vendor's / customer's details on generated invoices (orders without an
 // InFlow PDF), saved on their records. { vendor: { address, email, phone, abn },
@@ -45,6 +61,62 @@ export function deleteInflowPayment(id, paymentId) {
 
 export function getInflowCustomers(query) {
   return request({ url: '/inflow/customers', method: 'get', params: query })
+}
+
+// Add / edit a customer: { name, phone, email, address, remark, priceList }
+// (priceList = platinum | vip | svip | wholesale, or '' for none).
+export function createInflowCustomer(data) {
+  return request({ url: '/inflow/customers', method: 'post', data })
+}
+
+export function updateInflowCustomer(name, data) {
+  return request({ url: `/inflow/customers/${encodeURIComponent(name)}`, method: 'put', data })
+}
+
+// The customer's price list and its rate (ex GST) per SKU, for New Order.
+// → { priceList: { key, label } | null, prices: { sku: rate | null } }
+export function getInflowCustomerPrices(customer, skus) {
+  return request({ url: '/inflow/customer-prices', method: 'get', params: { customer, skus: (skus || []).join(',') } })
+}
+
+// Vendors (2026-12-29): each vendor's details for the invoices drawn in the
+// dashboard — address, email, phone (Tel), mobile, bank, accountName, abn,
+// bsb, acc — and new vendors for New Order to offer.
+export function getInflowVendors() {
+  return request({ url: '/inflow/vendors', method: 'get' })
+}
+export function createInflowVendor(data) {
+  return request({ url: '/inflow/vendors', method: 'post', data })
+}
+export function updateInflowVendor(id, data) {
+  return request({ url: `/inflow/vendors/${id}`, method: 'put', data })
+}
+export function deleteInflowVendor(id) {
+  return request({ url: `/inflow/vendors/${id}`, method: 'delete' })
+}
+// A vendor's email settings (2026-12-29): the account its invoices are emailed
+// from. { displayName, email, host, port, sslMode: 'explicit' | 'implicit',
+// username, password } — a blank password keeps the saved one; the password
+// never comes back (the vendor's `mail` carries hasPassword).
+export function saveInflowVendorEmail(id, data) {
+  return request({ url: `/inflow/vendors/${id}/email`, method: 'put', data })
+}
+// {} signs in to the mail server and sends nothing; { to } sends a test email.
+// Answers { ok, message, mail } either way.
+export function testInflowVendorEmail(id, data) {
+  return request({ url: `/inflow/vendors/${id}/email/test`, method: 'post', data: data || {}, timeout: 90000 })
+}
+export function deleteInflowVendorEmail(id) {
+  return request({ url: `/inflow/vendors/${id}/email`, method: 'delete' })
+}
+// Email Invoice: what the dialog starts with (from, to, subject, body, fileName,
+// source: 'inflow' | 'generated', log), then the send — { to, cc, subject, body,
+// pdfBase64 } (pdfBase64 only when the browser draws the invoice).
+export function getInflowOrderEmail(id) {
+  return request({ url: `/inflow/salesorders/${id}/email`, method: 'get' })
+}
+export function sendInflowOrderEmail(id, data) {
+  return request({ url: `/inflow/salesorders/${id}/email`, method: 'post', data, timeout: 120000 })
 }
 
 export function getInflowFilters() {
@@ -108,6 +180,16 @@ export function resolveInflowSkuMap(barcodes) {
 // The dispatch record linked to a sales order (or null).
 export function getInflowOrderDispatch(id) {
   return request({ url: `/inflow/salesorders/${id}/dispatch`, method: 'get' })
+}
+// An old dispatch record without a sales order gets one: an Uninvoiced order
+// with its lines at price 0. { vendor, customerName?, invoiceNumber? }
+// What an order's printed pick sheet shows: the lines left to pick, in shelf
+// order, with their locations (2026-12-30)
+export function getInflowOrderPickSheet(id) {
+  return request({ url: `/inflow/salesorders/${id}/pick-sheet`, method: 'get' })
+}
+export function createInflowOrderFromDispatch(id, data) {
+  return request({ url: `/inflow/dispatch/manual/${id}/order`, method: 'post', data, timeout: 60000 })
 }
 export function linkInflowDispatchUpload(id, data) {
   return request({ url: `/inflow/dispatch/manual/${id}/link`, method: 'post', data })
@@ -190,4 +272,9 @@ export function getInflowStatementOrderDispatch(id) {
 // Admin viewing a specific customer's statement (from the Customer page)
 export function getInflowCustomerStatement(name) {
   return request({ url: `/inflow/customers/${encodeURIComponent(name)}/statement`, method: 'get' })
+}
+// That customer's payments (cash and credit notes applied) and the credit it
+// can still use — the Customer page's Payment Detail tab (2026-12-29)
+export function getInflowCustomerPayments(name) {
+  return request({ url: `/inflow/customers/${encodeURIComponent(name)}/payments`, method: 'get' })
 }

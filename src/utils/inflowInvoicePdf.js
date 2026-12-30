@@ -13,6 +13,10 @@
 // ({ vendor: { name, address, email, phone, abn }, customer: { name,
 // billingAddress, shippingAddress, contact, phone, paymentTerms } }) as the
 // order detail endpoints return it for orders without a PDF.
+// Since 2026-12-29 the vendor also carries mobile and its bank details
+// (bank, accountName, bsb, acc — InFlow → Vendor): mobile joins the vendor
+// block, and the bank details are printed left of the totals (an invoice
+// only — a credit note has nothing to pay).
 import { jsPDF } from 'jspdf'
 
 const ORANGE = [237, 166, 61]
@@ -30,6 +34,9 @@ const DESC_W = 190
 const ROW_STEP = 26.7
 const LINE_STEP = 10.7
 const BOTTOM = 728
+// the bank details block, left of the totals (which start at x 438.5)
+const BANK_W = 350
+const BANK_STEP = 11.5
 const FOOTER_Y = 755
 
 const pad = n => String(n).padStart(2, '0')
@@ -92,7 +99,7 @@ export function buildInflowInvoicePdf(order) {
         doc.text(vendor.name || '', L, y)
         font(7, 'normal', SOFT)
         for (const ln of lines(vendor.address)) { y += 11.5; doc.text(ln, L, y) }
-        const kv = [['email', vendor.email], ['phone', vendor.phone], ['ABN', vendor.abn]].filter(x => x[1])
+        const kv = [['email', vendor.email], ['phone', vendor.phone], ['mobile', vendor.mobile], ['ABN', vendor.abn]].filter(x => x[1])
         for (const [k, v] of kv) { y += 11.5; doc.text(k, L, y); doc.text(String(v), L + 26, y) }
 
         font(19, 'normal', ORANGE)
@@ -103,7 +110,15 @@ export function buildInflowInvoicePdf(order) {
         font(8, 'normal', TEXT)
         doc.text(String(order.invoiceNumber || ''), R, 77, { align: 'right' })
         doc.text(dateText, R, 94, { align: 'right' })
-        return Math.max(y, 94)
+        // the order's custom number (2026-12-30), when it has one
+        const ref = String(order.customNumber || '').trim()
+        if (ref) {
+            font(8, 'normal', ORANGE)
+            doc.text('ref #', 441, 111)
+            font(8, 'normal', TEXT)
+            doc.text(doc.splitTextToSize(ref, R - 441 - 30)[0], R, 111, { align: 'right' })
+        }
+        return Math.max(y, ref ? 111 : 94)
     }
 
     const tableHead = (y) => {
@@ -170,8 +185,7 @@ export function buildInflowInvoicePdf(order) {
         const h = ROW_STEP + LINE_STEP * (desc.length - 1)
         if (y + LINE_STEP * (desc.length - 1) > BOTTOM) {
             doc.addPage()
-            header()
-            y = tableHead(134)
+            y = tableHead(Math.max(134, header() + 20))
             font(8, 'normal', TEXT)
         }
         doc.text(String(li.sku || li.itemNo || ''), COL.item, y)
@@ -183,12 +197,29 @@ export function buildInflowInvoicePdf(order) {
         y += h
     }
 
-    // ── the totals (a new page when they don't fit)
+    // ── the totals, with how to pay left of them: the vendor's bank details
+    // (a new page when they don't fit)
+    font(8, 'normal', TEXT)
+    const bankRows = (order.isCreditNote ? [] : [['Bank', vendor.bank], ['Name', vendor.accountName], ['BSB', vendor.bsb], ['ACC', vendor.acc]])
+        .filter(x => x[1])
+        .map(([k, v]) => [k, doc.splitTextToSize(String(v), BANK_W)])
+    const bankLines = bankRows.reduce((n, r) => n + r[1].length, 0)
+    const bankH = bankLines ? 15 + BANK_STEP * (bankLines - 1) : 0
     let ty = y - ROW_STEP + 33
-    if (ty + 40 > BOTTOM) {
+    if (ty + Math.max(40, bankH) > BOTTOM) {
         doc.addPage()
-        header()
-        ty = 160
+        ty = Math.max(160, header() + 46)
+    }
+    if (bankRows.length) {
+        font(8, 'normal', ORANGE)
+        doc.text('bank details', L, ty)
+        let by = ty + 15
+        for (const [k, vs] of bankRows) {
+            font(7.5, 'normal', LABEL)
+            doc.text(k, L, by)
+            font(8, 'normal', TEXT)
+            for (const ln of vs) { doc.text(ln, L + 34, by); by += BANK_STEP }
+        }
     }
     font(8, 'normal', ORANGE)
     doc.text('SUB-TOTAL', 438.5, ty)
