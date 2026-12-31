@@ -228,7 +228,10 @@ export function buildInflowInvoicePdf(order) {
     for (const li of order.lineItems || []) {
         font(8, 'normal', TEXT)
         const desc = doc.splitTextToSize(String(li.description || ''), DESC_W)
-        const item = doc.splitTextToSize(String(li.sku || li.itemNo || ''), ITEM_W)
+        // our SKU, then the barcode under it when the line has both (user
+        // 2026-12-31); an old line with neither keeps its InFlow item number
+        const codes = [li.imbSku, li.sku].map(v => String(v || '').trim()).filter((v, i, arr) => v && arr.indexOf(v) === i)
+        const item = [].concat(...(codes.length ? codes : [String(li.itemNo || '')]).map(c => doc.splitTextToSize(c, ITEM_W)))
         const extra = LINE_STEP * (Math.max(desc.length, item.length, 1) - 1)
         if (y + extra > BOTTOM) {
             doc.addPage()
