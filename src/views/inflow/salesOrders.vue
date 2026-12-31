@@ -240,16 +240,11 @@
                         </el-tooltip>
                     </div>
                     <el-table :data="pagedLineItems" size="mini" border>
-                        <!-- our SKU, and the barcode under it when it is another number (2026-12-31) -->
-                        <el-table-column label="SKU / Barcode" width="126">
-                            <template slot-scope="s">
-                                <div class="io-li-code">{{ s.row.imbSku || s.row.sku || '—' }}</div>
-                                <div v-if="s.row.imbSku && s.row.sku && s.row.sku !== s.row.imbSku" class="io-li-sku io-li-bc">{{ s.row.sku }}</div>
-                            </template>
-                        </el-table-column>
-                        <el-table-column label="Item" min-width="170">
+                        <!-- the description, with our SKU and the barcode under it (one column, user 2026-12-31) -->
+                        <el-table-column label="Item" min-width="260">
                             <template slot-scope="s">
                                 <div class="io-li-desc">{{ s.row.description }}</div>
+                                <div v-if="s.row.imbSku || s.row.sku" class="io-li-sku io-li-codes">{{ [s.row.imbSku, s.row.sku].filter((v, i, a) => v && a.indexOf(v) === i).join(' · ') }}</div>
                             </template>
                         </el-table-column>
                         <!-- Qty and dispatched share a column: "3 / 5" is
@@ -2439,7 +2434,7 @@ export default {
 .io-pay-head { margin-top: 4px; }
 .io-li-desc { color: #303133; line-height: 1.3; white-space: pre-line; }
 .io-li-code { color: #303133; font-family: Menlo, Consolas, monospace; font-size: 12px; line-height: 1.4; }
-.io-li-bc { font-family: Menlo, Consolas, monospace; }
+.io-li-codes { font-family: Menlo, Consolas, monospace; }
 .io-up-desc ::v-deep .el-textarea__inner { padding: 4px 8px; font-size: 12px; line-height: 18px; min-height: 28px !important; font-family: inherit; }
 .io-li-sku { font-size: 12px; color: #909399; line-height: 1.3; margin-top: 1px; }
 .io-li-pager { margin-top: 8px; text-align: right; }

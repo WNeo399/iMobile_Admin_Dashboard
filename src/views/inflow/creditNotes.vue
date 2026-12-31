@@ -155,17 +155,12 @@
 
                     <div class="cn-sub">Items <span class="cn-count">({{ detail.lineItems.length }})</span></div>
                     <el-table :data="pagedLines" size="mini" border :row-class-name="lineClass">
-                        <el-table-column label="SKU / Barcode" width="150">
-                            <template slot-scope="s">
-                                <div class="cn-li-code">{{ s.row.imbSku || s.row.sku || '—' }}</div>
-                                <div v-if="s.row.imbSku && s.row.sku && s.row.sku !== s.row.imbSku" class="cn-li-sku">{{ s.row.sku }}</div>
-                            </template>
-                        </el-table-column>
-                        <el-table-column label="Item" min-width="260">
+                        <el-table-column label="Item" min-width="300">
                             <template slot-scope="s">
                                 <div class="cn-li-desc">{{ s.row.description || '—' }}
                                     <el-tag v-if="s.row.neverOrdered" size="mini" type="danger" effect="dark" class="cn-never-tag"><i class="el-icon-warning" /> Never Ordered</el-tag>
                                 </div>
+                                <div v-if="s.row.imbSku || s.row.sku" class="cn-li-sku">{{ [s.row.imbSku, s.row.sku].filter((v, i, a) => v && a.indexOf(v) === i).join(' · ') }}</div>
                             </template>
                         </el-table-column>
                         <el-table-column label="Qty" width="80" align="right"><template slot-scope="s">{{ s.row.quantity }}</template></el-table-column>
