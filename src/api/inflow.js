@@ -21,9 +21,23 @@ export function getInflowOrder(id) {
   return request({ url: `/inflow/salesorders/${id}`, method: 'get' })
 }
 
+// Delete an order made in the dashboard: no payment recorded, nothing dispatched.
+export function deleteInflowOrder(id) {
+  return request({ url: `/inflow/salesorders/${id}`, method: 'delete' })
+}
+
+// The remark of an order / a credit note — the dashboard's own note; '' removes it.
+export function updateInflowOrderRemark(id, remark) {
+  return request({ url: `/inflow/salesorders/${id}/remark`, method: 'put', data: { remark } })
+}
+export function updateInflowCreditRemark(id, remark) {
+  return request({ url: `/inflow/creditnotes/${id}/remark`, method: 'put', data: { remark } })
+}
+
 // Credit notes — their own module (2026-12-30). A credit note is still a
 // document of the orders' collection, so payments / statements read it as
 // before; these are its own list, its detail, and making / deleting one.
+// One made here is Pending — it gives no credit — until it is approved.
 export function getInflowCreditNotes(query) {
   return request({ url: '/inflow/creditnotes', method: 'get', params: query })
 }
@@ -46,6 +60,10 @@ export function createInflowCreditNote(data) {
 }
 export function deleteInflowCreditNote(id) {
   return request({ url: `/inflow/creditnotes/${id}`, method: 'delete' })
+}
+// Needs inflow:credit:approve.
+export function approveInflowCreditNote(id) {
+  return request({ url: `/inflow/creditnotes/${id}/approve`, method: 'post' })
 }
 
 // Rename an order's invoice number (fix a typo / realign with InFlow).
@@ -208,8 +226,8 @@ export function resolveInflowSkuMap(barcodes) {
 export function getInflowOrderDispatch(id) {
   return request({ url: `/inflow/salesorders/${id}/dispatch`, method: 'get' })
 }
-// An old dispatch record without a sales order gets one: an Uninvoiced order
-// with its lines at price 0. { vendor, customerName?, invoiceNumber? }
+// An old dispatch record without a sales order gets one: an order with its
+// lines at price 0. { vendor, customerName?, invoiceNumber? }
 // What an order's printed pick sheet shows: the lines left to pick, in shelf
 // order, with their locations (2026-12-30)
 export function getInflowOrderPickSheet(id) {

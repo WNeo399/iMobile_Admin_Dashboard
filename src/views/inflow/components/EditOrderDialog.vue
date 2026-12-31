@@ -3,13 +3,10 @@
          2026-12-30): add / remove lines, change quantities and prices. The
          order's dispatch record follows. A quantity can't go under what is
          already dispatched, and a line with a dispatch can't be removed or
-         become another item. An Uninvoiced order becomes a normal unpaid one
-         from here ("Prices are final"). -->
+         become another item. -->
     <el-dialog :title="'Edit order — ' + (order ? order.invoiceNumber : '')" :visible="visible" width="1120px" top="5vh"
         append-to-body :close-on-click-modal="false" @open="reset" @update:visible="v => $emit('update:visible', v)">
         <div v-if="order">
-            <el-alert v-if="order.status === 'uninvoiced'" type="info" :closable="false" show-icon class="eo-alert"
-                title="This order has no invoice yet. Fill in the prices — you can save as often as you like. When they are final, tick &quot;Prices are final&quot; and it becomes a normal unpaid order." />
             <div class="eo-head">
                 <span class="eo-title">Lines</span>
                 <span class="eo-meta"><b>{{ liveRows.length }}</b> line{{ liveRows.length === 1 ? '' : 's' }} ·
@@ -95,19 +92,20 @@
             </div>
 
             <div class="eo-foot">
-                <div class="eo-foot-left">
-                    <template v-if="order.status === 'uninvoiced'">
-                        <el-checkbox v-model="markInvoiced" class="eo-final">Prices are final — mark as invoiced</el-checkbox>
-                        <div v-if="markInvoiced" class="eo-inv-date">
-                            <span>Invoice date</span>
-                            <el-date-picker v-model="invoiceDate" type="date" size="mini" format="dd/MM/yyyy" value-format="dd/MM/yyyy"
-                                :clearable="false" style="width:140px" />
-                        </div>
-                        <div v-else-if="unpriced" class="eo-hint">{{ unpriced }} line{{ unpriced === 1 ? ' has' : 's have' }} no price yet.</div>
-                    </template>
-                </div>
+                <div class="eo-foot-left" />
                 <div class="eo-totals">
                     <div class="eo-tot-row"><span>Subtotal</span><span><span v-if="totals.subtotal !== was.subtotal" class="eo-tot-was">{{ money(was.subtotal) }}</span>{{ money(totals.subtotal) }}</span></div>
+                    <!-- shipping cost, ex GST like the prices (2026-12-31) -->
+                    <div class="eo-tot-row">
+                        <span>Shipping</span>
+                        <span class="eo-ship">
+                            <span v-if="totals.shippingCost !== was.shippingCost" class="eo-tot-was">{{ money(was.shippingCost) }}</span>
+                            <el-input v-model="shipping" size="mini" class="eo-ship-input" :class="{ 'eo-ship-bad': shipWrong }"
+                                placeholder="0.00" @focus="$event.target.select()">
+                                <template slot="prepend">$</template>
+                            </el-input>
+                        </span>
+                    </div>
                     <div class="eo-tot-row">
                         <el-checkbox v-model="includeTax" class="eo-gst">GST (10%)</el-checkbox>
                         <span :class="{ 'eo-dim': !includeTax }"><span v-if="totals.tax !== was.tax" class="eo-tot-was">{{ money(was.tax) }}</span>{{ money(totals.tax) }}</span>
@@ -120,7 +118,7 @@
             <span class="eo-note">{{ changeNote }}</span>
             <el-button size="small" @click="$emit('update:visible', false)">Cancel</el-button>
             <el-button size="small" type="primary" :loading="saving" :disabled="!canSave" @click="save">
-                {{ markInvoiced && order && order.status === 'uninvoiced' ? 'Save and mark as invoiced' : 'Save order' }}
+                Save order
             </el-button>
         </span>
     </el-dialog>
@@ -128,7 +126,7 @@
 
 <script>
 import { updateInflowOrderLines, getInflowCustomerPrices } from '@/api/inflow'
-import { editRow, rowBlank, rowHasName, rowError, rowState, rowSub, rowPrice, qtyBad, priceBad, lineNum, round2, linesPayload, totalsOf } from '@/utils/inflowOrderLines'
+import { editRow, rowBlank, rowHasName, rowError, rowState, rowSub, rowPrice, qtyBad, priceBad, lineNum, round2, linesPayload, totalsOf, shipNum, shipBad, shipText } from '@/utils/inflowOrderLines'
 import QtyStepper from './QtyStepper'
 
 export default {
@@ -143,41 +141,34 @@ export default {
     },
     data() {
         return {
-            rows: [], removed: [], includeTax: true, taxWas: true, saving: false,
-            // "Prices are final": follows the prices until the tick is touched
-            invoiceTick: null, invoiceDate: ''
+            rows: [], removed: [], includeTax: true, taxWas: true, shipping: '', saving: false
         }
     },
     computed: {
         hasDispatch() { return !!(this.order && this.order.dispatchLinked) },
         liveRows() { return this.rows.filter(r => !rowBlank(r)) },
         units() { return this.liveRows.reduce((s, r) => s + lineNum(r.quantity), 0) },
-        totals() { return totalsOf(this.rows, this.includeTax) },
+        totals() { return totalsOf(this.rows, this.includeTax, this.shipping) },
         was() {
             const o = this.order || {}
-            return { subtotal: round2(o.subtotal || 0), tax: round2(o.tax || 0), totalAmount: round2(o.totalAmount || 0) }
+            return { subtotal: round2(o.subtotal || 0), shippingCost: shipNum(o.shippingCost), tax: round2(o.tax || 0), totalAmount: round2(o.totalAmount || 0) }
         },
+        shipWrong() { return shipBad(this.shipping) },
+        shipChanged() { return this.totals.shippingCost !== this.was.shippingCost },
         badRows() { return this.rows.filter(r => rowError(r)).length },
-        unpriced() { return this.liveRows.filter(r => !(rowPrice(r) > 0)).length },
         added() { return this.liveRows.filter(r => !r.from).length },
         changedRows() { return this.liveRows.filter(r => rowState(r) === 'changed').length },
-        markInvoiced: {
-            get() {
-                if (!this.order || this.order.status !== 'uninvoiced') return false
-                return this.invoiceTick == null ? this.liveRows.length > 0 && !this.unpriced : this.invoiceTick
-            },
-            set(v) { this.invoiceTick = !!v }
-        },
         dirty() {
-            return !!(this.added || this.changedRows || this.removed.length || this.includeTax !== this.taxWas || this.markInvoiced)
+            return !!(this.added || this.changedRows || this.removed.length || this.includeTax !== this.taxWas || this.shipChanged)
         },
-        canSave() { return !!this.order && !this.saving && this.liveRows.length > 0 && !this.badRows && this.dirty },
+        canSave() { return !!this.order && !this.saving && this.liveRows.length > 0 && !this.badRows && !this.shipWrong && this.dirty },
         changeNote() {
             if (this.badRows) return `${this.badRows} line${this.badRows === 1 ? ' needs' : 's need'} fixing`
             const bits = []
             if (this.added) bits.push(`${this.added} added`)
             if (this.changedRows) bits.push(`${this.changedRows} changed`)
             if (this.removed.length) bits.push(`${this.removed.length} removed`)
+            if (this.shipChanged) bits.push('shipping changed')
             return bits.length ? bits.join(' · ') : 'No changes yet'
         },
         removedNames() {
@@ -192,13 +183,9 @@ export default {
             if (!this.rows.length) this.rows.push(editRow())
             this.removed = []
             // GST as the order has it; nothing priced yet → on, like New Order
-            this.includeTax = this.taxWas = Number(o.tax) !== 0 || !Number(o.subtotal)
-            this.invoiceTick = null
-            const d = new Date(); const p = n => String(n).padStart(2, '0')
-            this.invoiceDate = `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`
+            this.shipping = shipText(o.shippingCost)
+            this.includeTax = this.taxWas = Number(o.tax) !== 0 || !(Number(o.subtotal) + shipNum(o.shippingCost))
             this.saving = false
-            // an order waiting for its prices: start in the first empty one
-            if (o.status === 'uninvoiced') this.$nextTick(() => this.focusPrice(this.rows.findIndex(r => !(rowPrice(r) > 0))))
         },
         blank: rowBlank, hasName: rowHasName, err: rowError, state: rowState, sub: rowSub, price: rowPrice,
         qtyBad, priceBad, num: lineNum,
@@ -272,22 +259,13 @@ export default {
         async save() {
             const o = this.order
             if (!o || !this.canSave) return
-            const invoicing = o.status === 'uninvoiced' && this.markInvoiced
-            if (invoicing) {
-                try {
-                    await this.$confirm(
-                        `Mark ${o.invoiceNumber} as invoiced — total ${this.money(this.totals.totalAmount)}? It becomes a normal unpaid order: it counts in the customer's balance and shows on their statement.` +
-                        (this.unpriced ? ` ${this.unpriced} line${this.unpriced === 1 ? ' has' : 's have'} no price.` : ''),
-                        'Mark as invoiced', { confirmButtonText: 'Mark as invoiced', cancelButtonText: 'Back', type: 'warning' })
-                } catch (e) { return }
-            }
             this.saving = true
             try {
                 const r = await updateInflowOrderLines(o._id, {
                     updatedAt: o.updatedAt,
                     lines: linesPayload(this.rows),
                     includeTax: this.includeTax,
-                    ...(invoicing ? { invoice: true, invoiceDate: this.invoiceDate } : {})
+                    shippingCost: this.totals.shippingCost,
                 })
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 this.$emit('saved', r)
@@ -304,7 +282,6 @@ export default {
 </script>
 
 <style lang="scss" scoped>
-.eo-alert { margin-bottom: 10px; }
 .eo-head { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; }
 .eo-title { font-size: 13px; font-weight: 600; color: #303133; }
 .eo-meta { font-size: 12px; color: #909399; b { color: #606266; } }
@@ -342,14 +319,18 @@ export default {
 .eo-undo { margin-left: 8px; font-size: 12px; vertical-align: baseline; }
 .eo-foot { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-top: 12px; }
 .eo-foot-left { font-size: 13px; color: #606266; padding-top: 3px; }
-.eo-final ::v-deep .el-checkbox__label { font-weight: 600; color: #303133; }
-.eo-inv-date { margin-top: 8px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: #909399; }
 .eo-hint { margin-top: 6px; font-size: 12px; color: #909399; }
 .eo-totals { display: flex; flex-direction: column; align-items: flex-end; }
 .eo-tot-row {
     display: flex; align-items: center; justify-content: space-between;
     width: 300px; padding: 3px 0; font-size: 13px; color: #606266;
 }
+.eo-ship { display: inline-flex; align-items: center; }
+.eo-ship-input { width: 124px; }
+.eo-ship-input ::v-deep .el-input__inner { text-align: right; }
+.eo-ship-input ::v-deep .el-input__inner:focus { border-color: #409EFF; }
+.eo-ship-input ::v-deep .el-input-group__prepend { padding: 0 8px; }
+.eo-ship-bad ::v-deep .el-input__inner { border-color: #F56C6C; }
 .eo-tot-was { color: #c0c4cc; text-decoration: line-through; margin-right: 8px; font-weight: normal; font-size: 12px; }
 .eo-gst ::v-deep .el-checkbox__label { font-size: 13px; color: #606266; padding-left: 6px; }
 .eo-grand { margin-top: 4px; padding-top: 7px; border-top: 1px solid #ebeef5; font-size: 15px; font-weight: 600; color: #303133; }

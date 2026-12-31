@@ -81,10 +81,24 @@ export function linesPayload(rows) {
     }))
 }
 
-export function totalsOf(rows, includeTax) {
+// Shipping cost of an order (user 2026-12-31): typed ex GST like the unit
+// prices; an empty box is no shipping. GST — when the order has it — is 10%
+// of lines + shipping, as the server works it out.
+export const shipNum = (v) => { const n = lineNum(v); return n > 0 ? round2(n) : 0 }
+export const shipBad = (v) => {
+    const t = text(v)
+    if (!t) return false
+    const n = Number(t.replace(/[$,\s]/g, ''))
+    return !isFinite(n) || n < 0 || n > 1000000
+}
+// what the box starts with for an order's stored shipping cost
+export const shipText = (v) => (Number(v) > 0 ? String(round2(v)) : '')
+
+export function totalsOf(rows, includeTax, shipping) {
     const subtotal = round2(rows.filter(r => !rowBlank(r)).reduce((s, r) => s + rowSub(r), 0))
-    const tax = includeTax ? round2(subtotal * 0.1) : 0
-    return { subtotal, tax, totalAmount: round2(subtotal + tax) }
+    const shippingCost = shipNum(shipping)
+    const tax = includeTax ? round2((subtotal + shippingCost) * 0.1) : 0
+    return { subtotal, shippingCost, tax, totalAmount: round2(subtotal + shippingCost + tax) }
 }
 
 // One entry of the order's lineEdits, in words: "1 line added, 2 changed".
@@ -95,6 +109,7 @@ export function editSummary(e) {
     if (n(e.added)) bits.push(`${n(e.added)} line${n(e.added) === 1 ? '' : 's'} added`)
     if (n(e.removed)) bits.push(`${n(e.removed)} removed`)
     if (n(e.changed)) bits.push(`${n(e.changed)} changed`)
+    if (e.shippingCost) bits.push('shipping cost changed')
     if (e.invoiced) bits.push('marked as invoiced')
     if (!bits.length) bits.push('GST changed')
     return bits.join(', ')

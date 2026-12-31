@@ -119,6 +119,7 @@
                         <el-descriptions-item label="Invoice date">{{ dateStr(detail) }}</el-descriptions-item>
                         <el-descriptions-item label="Status"><el-tag size="mini" :type="statusTag(detail.status)">{{ statusLabel(detail.status) }}</el-tag></el-descriptions-item>
                         <el-descriptions-item label="Subtotal">{{ money(detail.subtotal) }}</el-descriptions-item>
+                        <el-descriptions-item v-if="detail.shippingCost > 0" label="Shipping">{{ money(detail.shippingCost) }}</el-descriptions-item>
                         <el-descriptions-item label="Tax">{{ money(detail.tax) }}</el-descriptions-item>
                         <el-descriptions-item label="Total"><b :class="{ neg: detail.totalAmount < 0 }">{{ money(detail.totalAmount) }}</b></el-descriptions-item>
                         <el-descriptions-item label="Paid / Balance">{{ money(detail.paidAmount) }} / <b :class="outClass(detail.balance)">{{ money(detail.balance) }}</b></el-descriptions-item>

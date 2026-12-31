@@ -4,7 +4,9 @@
          its credit went), and making one in the dashboard. A credit note is
          still a document of the orders' collection with a negative total, so
          Apply Credit (on an order), the statements and the customer balances
-         work as before. Making / deleting one needs inflow:order:payment. -->
+         work as before. Making / deleting one needs inflow:order:payment.
+         One made here starts as Pending: it gives no credit until someone
+         with inflow:credit:approve approves it. -->
     <div class="credit-notes app-container">
         <div class="cn-filters">
             <el-input v-model="query.search" size="small" clearable class="f-search"
@@ -25,7 +27,7 @@
             <el-button v-if="canManage" size="small" type="primary" icon="el-icon-plus" @click="newVisible = true">New Credit Note</el-button>
         </div>
 
-        <!-- the same tab bar as Sales Orders: credit left / used up -->
+        <!-- the same tab bar as Sales Orders: waiting for approval / credit left / used up -->
         <div class="cn-bar">
             <div class="cn-tabs">
                 <button v-for="t in stateTabs" :key="t.key" type="button" class="cn-tab"
@@ -36,7 +38,7 @@
 
         <el-table v-loading="loading" :data="rows" border size="mini" height="calc(100vh - 250px)" class="cn-table"
             empty-text="No credit notes match" @sort-change="onSort">
-            <el-table-column prop="invoiceNumber" label="Credit note #" min-width="160" sortable="custom">
+            <el-table-column prop="invoiceNumber" label="Credit note #" min-width="146" sortable="custom">
                 <template slot-scope="s">
                     <div class="cn-no">
                         <el-link type="primary" :underline="false" @click="openDetail(s.row)">{{ s.row.invoiceNumber }}</el-link>
@@ -54,32 +56,35 @@
                     <div v-if="s.row.vendor" class="cn-vendor" :title="s.row.vendor">{{ s.row.vendor }}</div>
                 </template>
             </el-table-column>
-            <el-table-column prop="customerName" label="Customer" min-width="130" sortable="custom" show-overflow-tooltip>
+            <el-table-column prop="customerName" label="Customer" min-width="120" sortable="custom" show-overflow-tooltip>
                 <template slot-scope="s">{{ s.row.customerName || '—' }}</template>
             </el-table-column>
-            <el-table-column prop="invoiceDate" label="Date" width="98" sortable="custom">
+            <el-table-column prop="invoiceDate" label="Date" width="94" sortable="custom">
                 <template slot-scope="s">{{ dateStr(s.row) }}</template>
             </el-table-column>
             <el-table-column prop="lineItemCount" label="Items" width="58" align="right">
                 <template slot-scope="s">{{ s.row.lineItemCount == null ? '—' : s.row.lineItemCount }}</template>
             </el-table-column>
-            <el-table-column prop="creditAmount" label="Credit" width="112" align="right" sortable="custom">
+            <el-table-column prop="creditAmount" label="Credit" width="108" align="right" sortable="custom">
                 <template slot-scope="s">{{ money(s.row.creditAmount) }}</template>
             </el-table-column>
-            <el-table-column prop="applied" label="Applied" width="108" align="right" sortable="custom">
+            <el-table-column prop="applied" label="Applied" width="104" align="right" sortable="custom">
                 <template slot-scope="s"><span :class="{ 'cn-dim': !(s.row.applied > 0) }">{{ money(s.row.applied) }}</span></template>
             </el-table-column>
-            <el-table-column prop="available" label="Available" width="112" align="right" sortable="custom">
+            <el-table-column prop="available" label="Available" width="108" align="right" sortable="custom">
                 <template slot-scope="s"><span :class="s.row.available > 0 ? 'cn-avail' : 'cn-dim'">{{ money(s.row.available) }}</span></template>
             </el-table-column>
-            <el-table-column label="Status" width="104" align="center">
-                <template slot-scope="s"><el-tag size="mini" :type="stateTag(s.row.state)">{{ stateLabel(s.row.state) }}</el-tag></template>
+            <el-table-column label="Status" width="96" align="center">
+                <template slot-scope="s"><el-tag size="mini" :type="stateTag(s.row.state)" :effect="stateEffect(s.row.state)">{{ stateLabel(s.row.state) }}</el-tag></template>
             </el-table-column>
-            <el-table-column label="" width="140">
+            <!-- one more action (Approve) for who may approve: the other columns are kept narrow enough for it -->
+            <el-table-column label="" :width="canApprove ? 186 : 130">
                 <template slot-scope="s">
                     <div class="cn-actions">
                         <el-button size="mini" type="text" @click="openDetail(s.row)">View Detail</el-button>
                         <el-button size="mini" type="text" :loading="pdfBuilding && pdfFor === s.row._id" @click="showPdf(s.row)">PDF</el-button>
+                        <el-button v-if="canApprove && s.row.state === 'pending'" size="mini" type="text" class="cn-approve"
+                            :loading="approving === s.row._id" @click="approve(s.row)">Approve</el-button>
                     </div>
                 </template>
             </el-table-column>
@@ -97,7 +102,7 @@
                 <span class="el-dialog__title">{{ detail ? detail.invoiceNumber : 'Credit note' }}</span>
                 <i v-if="detail && detail.numberLocked" class="el-icon-lock cn-no-fixed" title="Given by the system — it never changes." />
                 <span v-if="detail && detail.customNumber" class="cn-ref-head" title="Reference">{{ detail.customNumber }}</span>
-                <el-tag v-if="detail && detail.state" size="small" :type="stateTag(detail.state)" class="cn-head-tag">{{ stateLabel(detail.state) }}</el-tag>
+                <el-tag v-if="detail && detail.state" size="small" :type="stateTag(detail.state)" :effect="stateEffect(detail.state)" class="cn-head-tag">{{ stateLabel(detail.state) }}</el-tag>
             </template>
             <div v-loading="detailLoading" class="cn-detail">
                 <template v-if="detail && detail.lineItems">
@@ -112,10 +117,10 @@
                             <div class="cn-fig-v" :class="{ 'cn-fig-none': !(detail.applied > 0) }">{{ money(detail.applied) }}</div>
                             <div class="cn-fig-s">{{ appliedNote }}</div>
                         </div>
-                        <div class="cn-fig" :class="{ 'cn-fig-avail': detail.available > 0 }">
+                        <div class="cn-fig" :class="{ 'cn-fig-avail': detail.available > 0, 'cn-fig-pending': detail.state === 'pending' }">
                             <div class="cn-fig-l">Available</div>
                             <div class="cn-fig-v">{{ money(detail.available) }}</div>
-                            <div class="cn-fig-s">{{ detail.available > 0 ? 'credit left to apply' : 'fully used' }}</div>
+                            <div class="cn-fig-s">{{ detail.state === 'pending' ? 'waiting for approval' : detail.available > 0 ? 'credit left to apply' : 'fully used' }}</div>
                         </div>
                     </div>
 
@@ -124,7 +129,7 @@
                         <el-descriptions-item label="Vendor">{{ detail.vendor || '—' }}</el-descriptions-item>
                         <el-descriptions-item label="Date">{{ dateStr(detail) }}</el-descriptions-item>
                         <el-descriptions-item label="Made">{{ detail.madeHere ? 'In the dashboard' + (detail.createdBy ? ' by ' + detail.createdBy : '') : 'In InFlow' }}</el-descriptions-item>
-                        <el-descriptions-item v-if="detail.creditReason" label="Reason" :span="4">{{ detail.creditReason }}</el-descriptions-item>
+                        <el-descriptions-item v-if="detail.approvedAt" label="Approved" :span="4">{{ (detail.approvedBy ? 'By ' + detail.approvedBy + ' · ' : '') + dateTime(detail.approvedAt) }}</el-descriptions-item>
                         <el-descriptions-item v-if="detail.emailedAt" label="Emailed" :span="4">
                             <i class="el-icon-message cn-mailed" /> {{ detail.emailedTo || 'the customer' }} · {{ dateTime(detail.emailedAt) }}
                         </el-descriptions-item>
@@ -151,6 +156,9 @@
                         :total="detail.lineItems.length" :page-size="liPageSize" :current-page="liPage"
                         class="cn-li-pager" @current-change="p => liPage = p" />
 
+                    <!-- the remark: the dashboard's own note, edited in place (2026-12-31; "Reason" before) -->
+                    <remark-section :key="'rk' + detail._id" :value="detail.remark || ''" :can-edit="canManage" :save="saveRemark" />
+
                     <div class="cn-sub">Applied to <span v-if="detail.applications.length" class="cn-count">({{ detail.applications.length }})</span></div>
                     <el-table v-if="detail.applications.length" :data="detail.applications" size="mini" border>
                         <el-table-column label="Order" min-width="200">
@@ -162,6 +170,7 @@
                         <el-table-column label="Amount" width="130" align="right"><template slot-scope="s">{{ money(s.row.amount) }}</template></el-table-column>
                         <el-table-column label="By" width="150" show-overflow-tooltip><template slot-scope="s">{{ s.row.appliedBy || '—' }}</template></el-table-column>
                     </el-table>
+                    <div v-else-if="detail.state === 'pending'" class="cn-empty">Waiting for approval — its credit can't be applied yet.</div>
                     <div v-else class="cn-empty">
                         Nothing applied yet — open one of {{ detail.customerName || 'the customer' }}'s unpaid orders on Sales Orders and use <b>Apply Credit</b>.
                     </div>
@@ -174,9 +183,11 @@
                         <el-button size="small" type="danger" plain icon="el-icon-delete" :disabled="!detail.canDelete" :loading="deleting" @click="removeNote">Delete</el-button>
                     </span>
                 </el-tooltip>
-                <el-button v-if="canEmail && detail && detail.lineItems" size="small" icon="el-icon-message" @click="openEmail(detail)">Email</el-button>
+                <el-button v-if="canEmail && detail && detail.lineItems && detail.state !== 'pending'" size="small" icon="el-icon-message" @click="openEmail(detail)">Email</el-button>
                 <el-button v-if="detail && detail.lineItems" size="small" icon="el-icon-document" :loading="pdfBuilding" @click="showPdf(detail)">View PDF</el-button>
                 <el-button size="small" @click="detailVisible = false">Close</el-button>
+                <el-button v-if="canApprove && detail && detail.lineItems && detail.state === 'pending'" size="small" type="primary" icon="el-icon-check"
+                    :loading="approving === detail._id" @click="approve(detail)">Approve</el-button>
             </span>
         </el-dialog>
 
@@ -203,14 +214,15 @@
 </template>
 
 <script>
-import { getInflowCreditNotes, getInflowCreditNote, deleteInflowCreditNote, getInflowFilters } from '@/api/inflow'
+import { getInflowCreditNotes, getInflowCreditNote, deleteInflowCreditNote, approveInflowCreditNote, updateInflowCreditRemark, getInflowFilters } from '@/api/inflow'
 import invoicePdfMixin from './invoicePdfMixin'
 import EmailInvoiceDialog from './components/EmailInvoiceDialog'
 import NewCreditNoteDialog from './components/NewCreditNoteDialog'
+import RemarkSection from './components/RemarkSection'
 
 export default {
     name: 'InflowCreditNotes',
-    components: { EmailInvoiceDialog, NewCreditNoteDialog },
+    components: { EmailInvoiceDialog, NewCreditNoteDialog, RemarkSection },
     // no InFlow PDF → a credit note drawn from the document (./invoicePdfMixin)
     mixins: [invoicePdfMixin],
     data() {
@@ -228,6 +240,8 @@ export default {
                 dateFrom: '', dateTo: '', sort: 'invoiceDate', order: 'desc'
             },
             detailVisible: false, detail: null, detailLoading: false, deleting: false,
+            // the credit note being approved (its id)
+            approving: '',
             liPage: 1, liPageSize: 50,
             pdfVisible: false, pdfUrl: '', pdfTitle: '', pdfFor: '',
             emailVisible: false, emailOrder: null,
@@ -239,11 +253,13 @@ export default {
         // Conditions, not v-hasPermi: that directive takes its element out of
         // the page itself and a later redraw beside it then fails.
         canManage() { return this.holdsPerm('inflow:order:payment') },
+        // approving a Pending credit note has its own permission
+        canApprove() { return this.holdsPerm('inflow:credit:approve') },
         canEmail() { return this.holdsPerm('inflow:order:create') || this.holdsPerm('inflow:order:payment') },
         stateTabs() {
             const c = this.stateCounts
             const tab = (key, label, value) => ({ key, label, value, count: c ? Number(c[key]) || 0 : null })
-            return [tab('all', 'All', ''), tab('available', 'Credit left', 'available'), tab('used', 'Used', 'used')]
+            return [tab('all', 'All', ''), tab('pending', 'Pending', 'pending'), tab('available', 'Credit left', 'available'), tab('used', 'Used', 'used')]
         },
         hasFilters() {
             const q = this.query
@@ -388,13 +404,46 @@ export default {
             this.$router.push({ path: '/inflow/salesOrders', query: { open: String(app.invoiceId) } })
         },
         onCreated(r) {
-            const bits = [`Credit note ${r.invoiceNumber} created — ${this.money(r.creditAmount)} credit`]
+            const bits = [`Credit note ${r.invoiceNumber} created — ${this.money(r.creditAmount)} credit${r.pending ? ', waiting for approval' : ''}`]
             if (r.neverOrdered) bits.push(`${r.neverOrdered} item${r.neverOrdered === 1 ? '' : 's'} never ordered by the customer`)
             this.$message({ type: r.neverOrdered ? 'warning' : 'success', message: bits.join(' · '), duration: r.neverOrdered ? 7000 : 3000, showClose: true })
             this.query.page = 1
             this.load()
             this.loadFilters()
             if (r.id) this.openDetail({ _id: String(r.id), invoiceNumber: r.invoiceNumber })
+        },
+        // A Pending credit note gives no credit until this (inflow:credit:approve).
+        async approve(row) {
+            if (!row || !row._id || this.approving) return
+            const id = String(row._id)
+            try {
+                await this.$confirm(
+                    `Approve credit note ${row.invoiceNumber} — ${this.money(row.creditAmount)} credit for ${row.customerName || 'the customer'}?`,
+                    'Approve credit note', { confirmButtonText: 'Approve', cancelButtonText: 'Cancel', type: 'info' })
+            } catch (e) { return }
+            this.approving = id
+            try {
+                const r = await approveInflowCreditNote(id)
+                if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                this.$message.success(`Credit note ${row.invoiceNumber} approved`)
+            } catch (e) {
+                this.fail(e, 'Failed to approve the credit note')
+            } finally {
+                this.approving = ''
+            }
+            // approved, or it changed meanwhile (someone else approved or deleted it): show what is true now
+            this.load()
+            if (this.detailVisible && this.detail && String(this.detail._id) === id) this.refreshDetail(id)
+        },
+        // the open credit note, read again without closing it
+        async refreshDetail(id) {
+            try {
+                const r = await getInflowCreditNote(id)
+                if (r && r.success !== false && r.creditNote && this.detail && String(this.detail._id) === String(id)) this.detail = r.creditNote
+            } catch (e) {
+                // gone meanwhile
+                if (this.detail && String(this.detail._id) === String(id)) this.detailVisible = false
+            }
         },
         async removeNote() {
             const d = this.detail
@@ -419,9 +468,19 @@ export default {
                 this.deleting = false
             }
         },
+        // Save the open credit note's remark ('' removes it) → the saved text.
+        async saveRemark(text) {
+            const note = this.detail
+            const r = await updateInflowCreditRemark(note._id, text)
+            if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+            this.$set(note, 'remark', r.remark || '')
+            return r.remark || ''
+        },
         lineClass({ row }) { return row && row.neverOrdered ? 'cn-line-never' : '' },
-        stateTag(s) { return { open: 'success', partial: 'warning', used: 'info' }[s] || 'info' },
-        stateLabel(s) { return { open: 'Available', partial: 'Partly used', used: 'Used' }[s] || s },
+        stateTag(s) { return { pending: 'warning', open: 'success', partial: 'warning', used: 'info' }[s] || 'info' },
+        stateLabel(s) { return { pending: 'Pending', open: 'Available', partial: 'Partly used', used: 'Used' }[s] || s },
+        // Pending is drawn as an outline, so it does not read as "Partly used"
+        stateEffect(s) { return s === 'pending' ? 'plain' : 'light' },
         holdsPerm(perm) {
             const perms = (this.$store && this.$store.getters && this.$store.getters.permissions) || []
             const r = perm.split(':')
@@ -491,6 +550,7 @@ export default {
     background: #f0f2f5; color: #909399;
 }
 .cn-tab-available:not(.is-empty) .cn-tab-n { background: #f0f9eb; color: #67c23a; }
+.cn-tab-pending:not(.is-empty) .cn-tab-n { background: #fdf6ec; color: #e6a23c; }
 .cn-tab.is-empty .cn-tab-n { background: #f5f6f8; color: #c0c4cc; }
 .cn-table { border-radius: 0 0 6px 6px; }
 .cn-no { line-height: 1.3; }
@@ -504,6 +564,7 @@ export default {
 .cn-actions {
     display: flex; align-items: center; gap: 12px; white-space: nowrap;
     .el-button { margin-left: 0; padding: 2px 0; }
+    .cn-approve { color: #e6a23c; font-weight: 600; &:hover, &:focus { color: #cf9236; } }
 }
 // detail
 .cn-detail { min-height: 200px; }
@@ -519,6 +580,7 @@ export default {
 .cn-fig-none { color: #c0c4cc; }
 .cn-fig-s { margin-top: 2px; min-height: 20px; font-size: 12px; line-height: 20px; color: #909399; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cn-fig-avail { border-color: #c2e7b0; background: #f6fbf3; .cn-fig-v { color: #67c23a; } }
+.cn-fig-pending { border-color: #f5dab1; background: #fdf9f2; .cn-fig-v { color: #c0c4cc; } .cn-fig-s { color: #e6a23c; } }
 .cn-desc {
     margin-bottom: 2px;
     ::v-deep .el-descriptions-item__label { padding-bottom: 2px; font-size: 12px; color: #909399; font-weight: normal; }

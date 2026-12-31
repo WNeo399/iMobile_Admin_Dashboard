@@ -172,11 +172,11 @@
                         <el-table-column label="Date" width="92"><template slot-scope="s">{{ dateStr(s.row) }}</template></el-table-column>
                         <el-table-column prop="vendor" label="Vendor" min-width="110" show-overflow-tooltip />
                         <el-table-column label="Items" width="58" align="right"><template slot-scope="s">{{ s.row.lineItemCount == null ? '—' : s.row.lineItemCount }}</template></el-table-column>
-                        <!-- an Uninvoiced order (no invoice yet, 2026-12-30) has no paid / balance and is not in the sums -->
-                        <el-table-column label="Total" width="100" align="right"><template slot-scope="s"><span :class="{ neg: s.row.totalAmount < 0, 'ic-muted': s.row.status === 'uninvoiced' }" :title="s.row.status === 'uninvoiced' ? 'The prices so far — no invoice yet' : ''">{{ money(s.row.totalAmount) }}</span></template></el-table-column>
-                        <el-table-column label="Paid" width="96" align="right"><template slot-scope="s"><span v-if="s.row.status === 'uninvoiced'" class="ic-muted">—</span><template v-else>{{ money(s.row.paidAmount) }}</template></template></el-table-column>
-                        <el-table-column label="Balance" width="100" align="right"><template slot-scope="s"><span v-if="s.row.status === 'uninvoiced'" class="ic-muted">—</span><span v-else :class="outClass(s.row.balance)">{{ money(s.row.balance) }}</span></template></el-table-column>
-                        <el-table-column label="Status" width="98" align="center"><template slot-scope="s"><el-tag size="mini" :type="statusTag(s.row.status)">{{ statusLabel(s.row.status) }}</el-tag></template></el-table-column>
+                        <!-- a credit note waiting for approval has no paid / balance and is not in the sums -->
+                        <el-table-column label="Total" width="100" align="right"><template slot-scope="s"><span :class="{ neg: s.row.totalAmount < 0 && !notMoney(s.row), 'ic-muted': notMoney(s.row) }" :title="s.row.pendingApproval ? 'Waiting for approval — not credit yet' : ''">{{ money(s.row.totalAmount) }}</span></template></el-table-column>
+                        <el-table-column label="Paid" width="96" align="right"><template slot-scope="s"><span v-if="notMoney(s.row)" class="ic-muted">—</span><template v-else>{{ money(s.row.paidAmount) }}</template></template></el-table-column>
+                        <el-table-column label="Balance" width="100" align="right"><template slot-scope="s"><span v-if="notMoney(s.row)" class="ic-muted">—</span><span v-else :class="outClass(s.row.balance)">{{ money(s.row.balance) }}</span></template></el-table-column>
+                        <el-table-column label="Status" width="98" align="center"><template slot-scope="s"><el-tag v-if="s.row.pendingApproval" size="mini" type="warning" effect="plain">Pending</el-tag><el-tag v-else size="mini" :type="statusTag(s.row.status)">{{ statusLabel(s.row.status) }}</el-tag></template></el-table-column>
                         <el-table-column label="Dispatch" width="98" align="center">
                             <template slot-scope="s">
                                 <el-tag v-if="s.row.dispatchLinked" size="mini" effect="plain" :type="dispatchTag(s.row.dispatchStatus)"
@@ -445,8 +445,8 @@ export default {
         },
         orderTotals() {
             return this.shownOrders.reduce((t, o) => {
-                // no invoice yet: not money owed
-                if (o.status === 'uninvoiced') return t
+                // a credit note not approved yet: not money
+                if (this.notMoney(o)) return t
                 t.total += Number(o.totalAmount) || 0
                 t.balance += Number(o.balance) || 0
                 return t
@@ -738,13 +738,15 @@ export default {
                 }).catch(() => {})
         },
         // ── shared with the Statement / Sales Orders pages ──
-        statusTag(s) { return s === 'uninvoiced' ? '' : ({ unpaid: 'danger', partial: 'warning', paid: 'success', credit: 'info' }[s] || 'info') },
-        statusLabel(s) { return { uninvoiced: 'Uninvoiced', unpaid: 'Unpaid', partial: 'Partial', paid: 'Paid', credit: 'Credit' }[s] || s },
+        statusTag(s) { return { unpaid: 'danger', partial: 'warning', paid: 'success', credit: 'info' }[s] || 'info' },
+        statusLabel(s) { return { unpaid: 'Unpaid', partial: 'Partial', paid: 'Paid', credit: 'Credit' }[s] || s },
         dispatchTag(s) { return { pending: 'danger', partial: 'warning', dispatched: 'success', closed: 'info' }[s] || 'info' },
         dispatchLabel(s) { return { pending: 'Pending', partial: 'Partial', dispatched: 'Dispatched', closed: 'Closed' }[s] || s },
         // A credit note: flagged as one, tagged Credit, or a negative total.
         isCreditRow(o) { return !!o.isCreditNote || o.status === 'credit' || (Number(o.totalAmount) || 0) < 0 },
-        isOwing(o) { return o.status !== 'uninvoiced' && (Number(o.balance) || 0) > 0.005 },
+        isOwing(o) { return (Number(o.balance) || 0) > 0.005 },
+        // an order without its invoice, a credit note waiting for approval
+        notMoney(o) { return o.pendingApproval === true },
         outClass(v) { const n = Number(v); if (n > 0.005) return 'owing'; if (n < -0.005) return 'neg'; return '' },
         dateStr(o) {
             if (o && o.invoiceDateRaw) return o.invoiceDateRaw

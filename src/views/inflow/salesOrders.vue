@@ -60,20 +60,15 @@
             </el-table-column>
             <el-table-column prop="totalAmount" label="Total" width="108" align="right" sortable="custom">
                 <template slot-scope="s">
-                    <span v-if="s.row.status === 'uninvoiced'" class="io-count" title="The prices so far — this order has no invoice yet">{{ money(s.row.totalAmount) }}</span>
-                    <span v-else :class="{ neg: s.row.totalAmount < 0 }">{{ money(s.row.totalAmount) }}</span>
+                    <span :class="{ neg: s.row.totalAmount < 0 }">{{ money(s.row.totalAmount) }}</span>
                 </template>
             </el-table-column>
             <el-table-column prop="paidAmount" label="Paid" width="98" align="right" sortable="custom">
-                <template slot-scope="s">
-                    <span v-if="s.row.status === 'uninvoiced'" class="io-count">—</span>
-                    <template v-else>{{ money(s.row.paidAmount) }}</template>
-                </template>
+                <template slot-scope="s">{{ money(s.row.paidAmount) }}</template>
             </el-table-column>
             <el-table-column prop="balance" label="Balance" width="108" align="right" sortable="custom">
                 <template slot-scope="s">
-                    <span v-if="s.row.status === 'uninvoiced'" class="io-count">—</span>
-                    <span v-else :class="{ neg: s.row.balance < 0, owing: s.row.balance > 0 }">{{ money(s.row.balance) }}</span>
+                    <span :class="{ neg: s.row.balance < 0, owing: s.row.balance > 0 }">{{ money(s.row.balance) }}</span>
                 </template>
             </el-table-column>
             <el-table-column prop="status" label="Status" width="96" align="center">
@@ -98,7 +93,7 @@
                     <span v-else class="io-count">—</span>
                 </template>
             </el-table-column>
-            <el-table-column label="" width="152">
+            <el-table-column label="" width="202">
                 <template slot-scope="s">
                     <!-- One line, each action in its own place so they line up
                          down the column. Dispatch actions live in the Dispatch
@@ -117,11 +112,11 @@
                         <el-dropdown v-if="hasRowMenu(s.row)" trigger="click" @command="(cmd) => cmd()">
                             <el-button size="mini" type="text" icon="el-icon-more" class="io-more-btn" title="More" />
                             <el-dropdown-menu slot="dropdown">
-                                <el-dropdown-item v-if="canRecordPayment && s.row.status !== 'credit' && s.row.status !== 'uninvoiced' && s.row.balance > 0"
+                                <el-dropdown-item v-if="canRecordPayment && s.row.status !== 'credit' && s.row.balance > 0"
                                     :command="() => openApplyCredit(s.row)" icon="el-icon-wallet">
                                     Apply Credit
                                 </el-dropdown-item>
-                                <el-dropdown-item v-if="canRecordPayment && s.row.status !== 'credit' && s.row.status !== 'uninvoiced'"
+                                <el-dropdown-item v-if="canRecordPayment && s.row.status !== 'credit'"
                                     :command="() => openPayment(s.row)" icon="el-icon-money">
                                     Record Payment
                                 </el-dropdown-item>
@@ -132,6 +127,13 @@
                                 </el-dropdown-item>
                             </el-dropdown-menu>
                         </el-dropdown>
+                        </span>
+                        <!-- Delete (2026-12-31): an order made here with no
+                             payment and nothing dispatched — the server
+                             checks again. -->
+                        <span class="io-act-slot io-act-del">
+                            <el-button v-if="canDeleteRow(s.row)" size="mini" type="text" class="io-del-btn" title="Delete this order"
+                                :loading="deletingOrder === s.row._id" @click="removeOrder(s.row)">Delete</el-button>
                         </span>
                     </div>
                 </template>
@@ -161,13 +163,6 @@
             <div v-loading="detailLoading">
                 <el-tabs v-if="detail" v-model="detailTab" class="io-detail-tabs" @tab-click="onDetailTab">
                 <el-tab-pane label="Order" name="order">
-                    <!-- no invoice yet: the prices are still to come -->
-                    <el-alert v-if="detail.status === 'uninvoiced'" type="info" :closable="false" show-icon class="io-uninv-alert">
-                        <span slot="title">
-                            No invoice yet — this order is not in the customer's balance or statement.
-                            <template v-if="detail.linesEditable">Fill in the prices with <b>Edit order</b>, then mark it as invoiced.</template>
-                        </span>
-                    </el-alert>
                     <!-- The order's figures at a glance: money, then the dispatch
                          (a click on it opens the Dispatch tab). -->
                     <div class="io-figs">
@@ -175,18 +170,18 @@
                             <div class="io-fig-l">Total</div>
                             <div class="io-fig-v" :class="{ neg: detail.totalAmount < 0 }">{{ money(detail.totalAmount) }}</div>
                             <div class="io-fig-s">
-                                <template v-if="detail.status === 'uninvoiced'">prices so far</template>
+                                <template v-if="detail.shippingCost > 0">incl. shipping {{ money(detail.shippingCost) }}</template>
                                 <template v-else>{{ money(detail.subtotal) }} + GST {{ money(detail.tax) }}</template>
                             </div>
                         </div>
                         <div class="io-fig">
                             <div class="io-fig-l">Paid</div>
-                            <div class="io-fig-v">{{ detail.status === 'uninvoiced' ? '—' : money(detail.paidAmount) }}</div>
+                            <div class="io-fig-v">{{ money(detail.paidAmount) }}</div>
                             <div class="io-fig-s">{{ detailPaidNote }}</div>
                         </div>
-                        <div class="io-fig" :class="{ 'io-fig-owing': detail.status !== 'uninvoiced' && detail.balance > 0 }">
+                        <div class="io-fig" :class="{ 'io-fig-owing': detail.balance > 0 }">
                             <div class="io-fig-l">Balance</div>
-                            <div class="io-fig-v" :class="{ neg: detail.balance < 0 }">{{ detail.status === 'uninvoiced' ? '—' : money(detail.balance) }}</div>
+                            <div class="io-fig-v" :class="{ neg: detail.balance < 0 }">{{ money(detail.balance) }}</div>
                             <div class="io-fig-s">{{ detailBalanceNote }}</div>
                         </div>
                         <!-- A credit note has nothing to dispatch. -->
@@ -209,7 +204,7 @@
                     <el-descriptions :column="4" size="small" direction="vertical" :colon="false" class="io-desc">
                         <el-descriptions-item label="Customer">{{ detail.customerName || '—' }}</el-descriptions-item>
                         <el-descriptions-item label="Vendor">{{ detail.vendor || '—' }}</el-descriptions-item>
-                        <el-descriptions-item :label="detail.status === 'uninvoiced' ? 'Order date' : 'Invoice date'">{{ dateStr(detail) }}</el-descriptions-item>
+                        <el-descriptions-item label="Invoice date">{{ dateStr(detail) }}</el-descriptions-item>
                         <el-descriptions-item label="Custom order #">
                             <span v-if="detail.customNumber" class="io-cust-val">{{ detail.customNumber }}</span>
                             <span v-else class="io-count">—</span>
@@ -268,8 +263,7 @@
                         </el-table-column>
                         <el-table-column label="Unit price" width="110" align="right">
                             <template slot-scope="s">
-                                <span v-if="detail.status === 'uninvoiced' && !Number(s.row.unitPrice)" class="io-noprice">no price</span>
-                                <template v-else>{{ money(s.row.unitPrice) }}</template>
+                                <template>{{ money(s.row.unitPrice) }}</template>
                             </template>
                         </el-table-column>
                         <el-table-column label="Subtotal" width="120" align="right"><template slot-scope="s">{{ money(s.row.subTotal) }}</template></el-table-column>
@@ -278,8 +272,18 @@
                         small background layout="total, prev, pager, next"
                         :total="detail.lineItems.length" :page-size="liPageSize" :current-page="liPage"
                         @current-change="p => liPage = p" class="io-li-pager" />
+                    <!-- an order with a shipping cost: how its total is made up -->
+                    <div v-if="detail.shippingCost > 0" class="io-li-sum">
+                        <span>Subtotal <b>{{ money(detail.subtotal) }}</b></span>
+                        <span>Shipping <b>{{ money(detail.shippingCost) }}</b></span>
+                        <span>GST <b>{{ money(detail.tax) }}</b></span>
+                        <span>Total <b>{{ money(detail.totalAmount) }}</b></span>
+                    </div>
 
-                    <template v-if="detail.status !== 'uninvoiced'">
+                    <!-- the remark: the dashboard's own note, edited in place (2026-12-31) -->
+                    <remark-section v-if="detail.lineItems" :key="'rk' + detail._id" :value="detail.remark || ''" :can-edit="canCreate" :save="saveOrderRemark" />
+
+                    <template>
                     <div class="io-sub">Payments <span v-if="detail.payments && detail.payments.length" class="io-count">({{ detail.payments.length }})</span>
                         <!-- the same two actions as the list's ··· menu -->
                         <template v-if="canRecordPayment && detail.status !== 'credit' && detail.balance > 0">
@@ -504,8 +508,14 @@
             </div>
             <span slot="footer">
                 <!-- credit / payment actions: beside "Payments" above, and in the table's ··· menu -->
+                <!-- only an order made here, and only while it has no payment and nothing dispatched (2026-12-30) -->
+                <el-tooltip v-if="canCreate && detail && detail.madeHere" placement="top-start" :disabled="!!detail.canDelete" :content="detail.deleteBlock || ''">
+                    <span class="io-del-wrap">
+                        <el-button size="small" type="danger" plain icon="el-icon-delete" :disabled="!detail.canDelete" :loading="deletingOrder" @click="removeOrder">Delete</el-button>
+                    </span>
+                </el-tooltip>
                 <!-- no InFlow PDF (hand-entered order): one is drawn from the order -->
-                <template v-if="detail && detail.status !== 'uninvoiced'">
+                <template v-if="detail">
                     <el-button v-if="canEmailInvoice" size="small" icon="el-icon-message" @click="openEmailInvoice(detail)">Email Invoice</el-button>
                     <el-button size="small" icon="el-icon-document" :loading="pdfBuilding" @click="openPdf(detail)">View Invoice</el-button>
                 </template>
@@ -544,6 +554,7 @@
                     <el-checkbox v-model="priceIncludeTax">Include GST (10%)</el-checkbox>
                     <div class="io-price-sum">
                         <span>Subtotal {{ money(detail.subtotal) }} → <b>{{ money(priceSubtotal) }}</b></span>
+                        <span v-if="priceShipping">Shipping <b>{{ money(priceShipping) }}</b></span>
                         <span>GST {{ money(detail.tax) }} → <b>{{ money(priceTax) }}</b></span>
                         <span>Total {{ money(detail.totalAmount) }} → <b>{{ money(priceTotal) }}</b></span>
                     </div>
@@ -828,24 +839,24 @@
             </div>
 
             <div class="io-up-foot">
-                <!-- The goods must go out before the prices are known: the
-                     order is saved as Uninvoiced (2026-12-30). -->
-                <div class="io-up-noinv">
-                    <el-checkbox v-model="createOrderForm.uninvoiced" :disabled="createOrderTotal < 0">No invoice yet — prices later</el-checkbox>
-                    <div class="io-up-noinv-hint">
-                        <template v-if="createOrderForm.uninvoiced">
-                            Saved as <b>Uninvoiced</b>: the warehouse can dispatch it now, and it stays out of the customer's
-                            balance and statement until you fill in the prices and mark it as invoiced (Edit order).
-                        </template>
-                        <template v-else>
-                            A dispatch record is made with the order, so the warehouse can dispatch it.
-                            Tick this when the goods must go out before the prices are known.
-                        </template>
-                    </div>
+                <div class="io-up-left">
+                <!-- the order's remark: the dashboard's own note (2026-12-31) -->
+                <div class="io-up-remark">
+                    <div class="io-up-remark-l">Remark</div>
+                    <el-input v-model="createOrderForm.remark" type="textarea" :rows="2" maxlength="2000" resize="none" />
+                </div>
                 </div>
                 <!-- Invoice-style totals column. -->
                 <div class="io-up-totals">
                     <div class="io-up-tot-row"><span>Subtotal</span><span>{{ money(createOrderSubtotal) }}</span></div>
+                    <!-- shipping cost, ex GST like the prices (2026-12-31) -->
+                    <div class="io-up-tot-row">
+                        <span>Shipping</span>
+                        <el-input v-model="createOrderForm.shippingCost" size="mini" class="io-ship-input" :class="{ 'io-price-bad': createOrderShipBad }"
+                            placeholder="0.00" @focus="$event.target.select()">
+                            <template slot="prepend">$</template>
+                        </el-input>
+                    </div>
                     <div class="io-up-tot-row">
                         <el-checkbox v-model="createOrderForm.includeTax" class="io-up-gst-check">GST (10%)</el-checkbox>
                         <span :class="{ 'io-dim': !createOrderForm.includeTax }">{{ money(createOrderTax) }}</span>
@@ -860,7 +871,7 @@
             </span>
         </el-dialog>
 
-        <!-- Edit a dashboard-made order: lines, quantities, prices; Uninvoiced → invoiced -->
+        <!-- Edit a dashboard-made order: lines, quantities, prices, shipping -->
         <edit-order-dialog :visible.sync="editOrderVisible" :order="detail" :fetch-sku="fetchSkuSuggestions" @saved="onOrderEdited" />
 
         <!-- Email an order's invoice to the customer, from its vendor's account -->
@@ -874,20 +885,21 @@
 </template>
 
 <script>
-import { getInflowOrders, getInflowOrder, createInflowOrder, getInflowNextOrderNumber, updateInflowCustomNumber, recordInflowPayment, deleteInflowPayment, getInflowFilters, getInflowOrderCredits, getInflowOrderDispatch, getInflowOrderPickSheet, resolveInflowSkuMap, createInflowDispatchUpload, updateInflowInvoiceNumber, updateInflowInvoiceDetails, updateInflowOrderPrices, getInflowCustomerPrices } from '@/api/inflow'
+import { getInflowOrders, getInflowOrder, deleteInflowOrder, updateInflowOrderRemark, createInflowOrder, getInflowNextOrderNumber, updateInflowCustomNumber, recordInflowPayment, deleteInflowPayment, getInflowFilters, getInflowOrderCredits, getInflowOrderDispatch, getInflowOrderPickSheet, resolveInflowSkuMap, createInflowDispatchUpload, updateInflowInvoiceNumber, updateInflowInvoiceDetails, updateInflowOrderPrices, getInflowCustomerPrices } from '@/api/inflow'
 import invoicePdfMixin from './invoicePdfMixin'
 import NewCustomerDialog from './components/NewCustomerDialog'
 import EmailInvoiceDialog from './components/EmailInvoiceDialog'
 import EditOrderDialog from './components/EditOrderDialog'
 import QtyStepper from './components/QtyStepper'
+import RemarkSection from './components/RemarkSection'
 import { buildPackingListPdf, packingListFileName } from '@/utils/dispatchPackingListPdf'
 import { buildPickSheetPdf, pickSheetFileName } from '@/utils/orderPickSheetPdf'
-import { editSummary, NEW_QTY } from '@/utils/inflowOrderLines'
+import { editSummary, NEW_QTY, shipNum, shipBad } from '@/utils/inflowOrderLines'
 import { searchProducts } from '@/api/zoho/products/product'
 
 export default {
     name: 'InflowSalesOrders',
-    components: { NewCustomerDialog, EmailInvoiceDialog, EditOrderDialog, QtyStepper },
+    components: { NewCustomerDialog, EmailInvoiceDialog, EditOrderDialog, QtyStepper, RemarkSection },
     // no InFlow PDF → an invoice drawn from the order (./invoicePdfMixin)
     mixins: [invoicePdfMixin],
     data() {
@@ -923,6 +935,7 @@ export default {
             // a preview that is not the invoice: { build, fileName } (packing list)
             pdfOther: null,
             pickSheetLoading: '',
+            deletingOrder: false,
             // the generated invoice's parties, being edited
             invDetailVisible: false, invDetailSaving: false,
             invDetail: { vendorName: '', customerName: '', vendor: {}, customer: {} },
@@ -932,7 +945,7 @@ export default {
             createRows: [], createLoading: false, creatingDispatch: false,
             // Upload Order dialog — create a sales order from a spreadsheet.
             createOrderVisible: false, createOrderSaving: false, createOrderDragging: false,
-            createOrderForm: { customNumber: '', vendor: '', customerName: '', invoiceDate: '', includeTax: true, uninvoiced: false },
+            createOrderForm: { customNumber: '', vendor: '', customerName: '', invoiceDate: '', includeTax: true, shippingCost: '', remark: '' },
             createOrderRows: [], createOrderSkipped: 0, createOrderFileName: '',
             // The suggested (next ISO-) order number, and the supplier the
             // form itself put in — both stay "auto" until typed over.
@@ -959,7 +972,6 @@ export default {
             const tab = (key, label, value) => ({ key, label, value, count: c ? Number(c[key]) || 0 : null })
             return [
                 tab('all', 'All', ''),
-                tab('uninvoiced', 'Uninvoiced', 'uninvoiced'),
                 tab('unpaid', 'Unpaid', 'unpaid'),
                 tab('partial', 'Partial', 'partial'),
                 tab('paid', 'Paid', 'paid')
@@ -975,7 +987,6 @@ export default {
         detailPaidNote() {
             const o = this.detail
             if (!o) return ''
-            if (o.status === 'uninvoiced') return 'not invoiced yet'
             // a credit note: what was applied to orders lowers its "paid"
             if (o.status === 'credit') return Number(o.paidAmount) < 0 ? 'applied to orders' : 'nothing applied yet'
             const n = (o.payments || []).length
@@ -984,7 +995,6 @@ export default {
         detailBalanceNote() {
             const o = this.detail
             if (!o) return ''
-            if (o.status === 'uninvoiced') return 'not invoiced yet'
             if (o.status === 'credit') return Number(o.balance) < 0 ? 'credit left' : 'fully used'
             return Number(o.balance) > 0 ? 'still to pay' : 'paid in full'
         },
@@ -1025,11 +1035,13 @@ export default {
             if (!o) return 0
             return this.round2((Number(o.subtotal) || 0) + this.priceRows.reduce((s, r) => s + (this.priceSub(r) - r.subFrom), 0))
         },
+        // the order's shipping cost: not changed here, but part of the sums
+        priceShipping() { return this.detail ? shipNum(this.detail.shippingCost) : 0 },
         priceTax() {
-            return this.priceIncludeTax ? this.round2(this.priceSubtotal * 0.1) : 0
+            return this.priceIncludeTax ? this.round2((this.priceSubtotal + this.priceShipping) * 0.1) : 0
         },
         priceTotal() {
-            return this.round2(this.priceSubtotal + this.priceTax)
+            return this.round2(this.priceSubtotal + this.priceShipping + this.priceTax)
         },
         priceCanSave() {
             if (!this.detail || this.priceRows.some(r => this.priceBad(r))) return false
@@ -1058,13 +1070,16 @@ export default {
         createOrderSubtotal() {
             return this.round2(this.createOrderValidRows.reduce((s, r) => s + this.lineSub(r), 0))
         },
-        // GST is 10% of the subtotal when included; the checkbox turns it
+        // the shipping cost, ex GST (an empty box = none)
+        createOrderShipping() { return shipNum(this.createOrderForm.shippingCost) },
+        createOrderShipBad() { return shipBad(this.createOrderForm.shippingCost) },
+        // GST is 10% of lines + shipping when included; the checkbox turns it
         // off entirely for tax-free orders.
         createOrderTax() {
-            return this.createOrderForm.includeTax ? this.round2(this.createOrderSubtotal * 0.1) : 0
+            return this.createOrderForm.includeTax ? this.round2((this.createOrderSubtotal + this.createOrderShipping) * 0.1) : 0
         },
         createOrderTotal() {
-            return this.round2(this.createOrderSubtotal + this.createOrderTax)
+            return this.round2(this.createOrderSubtotal + this.createOrderShipping + this.createOrderTax)
         },
         // The Customer box holds a name that is not a customer yet.
         orderCustomerIsNew() {
@@ -1082,7 +1097,7 @@ export default {
         canSubmitCreateOrder() {
             const f = this.createOrderForm
             return !!(String(f.vendor || '').trim() &&
-                String(f.customerName || '').trim() && this.createOrderValidRows.length && !this.createOrderBadRows)
+                String(f.customerName || '').trim() && this.createOrderValidRows.length && !this.createOrderBadRows && !this.createOrderShipBad)
         }
     },
     created() {
@@ -1161,11 +1176,10 @@ export default {
         // stripped from the URL.
         maybeOpenFromQuery() {
             const q = this.$route.query || {}
-            // ?new=uninvoiced (Order Dispatch → New Order): the New Order
-            // form, with "No invoice yet" ticked
+            // ?new=1 (Order Dispatch → New Order): the New Order form
             if (q.new) {
                 this.$router.replace({ query: {} })
-                if (this.holdsPerm('inflow:order:create')) this.openCreateOrder({ uninvoiced: q.new === 'uninvoiced' })
+                if (this.holdsPerm('inflow:order:create')) this.openCreateOrder()
                 return
             }
             if (!q.open) return
@@ -1296,7 +1310,7 @@ export default {
             }))
             // GST as the order has it; an order with nothing priced yet starts
             // with GST on, like New Order
-            this.priceIncludeTax = Number(o.tax) !== 0 || !Number(o.subtotal)
+            this.priceIncludeTax = Number(o.tax) !== 0 || !(Number(o.subtotal) + shipNum(o.shippingCost))
             this.priceVisible = true
             this.$nextTick(() => this.priceFocus(0))
         },
@@ -1484,11 +1498,57 @@ export default {
                 }
             }).catch(() => {})
         },
+        // Save the open order's remark ('' removes it) → the saved text.
+        async saveOrderRemark(text) {
+            const order = this.detail
+            const r = await updateInflowOrderRemark(order._id, text)
+            if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+            this.$set(order, 'remark', r.remark || '')
+            const row = this.rows.find(x => x._id === order._id)
+            if (row) this.$set(row, 'remark', r.remark || '')
+            return r.remark || ''
+        },
+        // Delete an order made here — no payment recorded, nothing dispatched
+        // (the server checks both again).
+        // Would Delete do anything for this row? (What the list knows: the
+        // server still checks payments, dispatch and picks.)
+        canDeleteRow(row) {
+            return !!row && this.canCreate && row.source === 'upload' && row.status === 'unpaid' &&
+                !(Number(row.paidAmount) > 0) && !(Number(row.dispatchDispatchedQty) > 0)
+        },
+        // From the order window (no argument) or from a row of the list.
+        async removeOrder(row) {
+            const fromRow = !!(row && row._id)
+            const d = fromRow ? row : this.detail
+            if (!d || this.deletingOrder) return
+            if (fromRow ? !this.canDeleteRow(d) : !d.canDelete) return
+            const what = ` — ${this.money(d.totalAmount)}`
+            try {
+                await this.$confirm(
+                    `Delete order ${d.invoiceNumber}${what} for ${d.customerName}? This can't be undone.`,
+                    'Delete order', { confirmButtonText: 'Delete', cancelButtonText: 'Cancel', type: 'warning', confirmButtonClass: 'el-button--danger' })
+            } catch (e) { return }
+            this.deletingOrder = fromRow ? d._id : true
+            try {
+                const r = await deleteInflowOrder(d._id)
+                if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                this.$message.success(`Order ${d.invoiceNumber} deleted`)
+                if (!fromRow || (this.detail && this.detail._id === d._id)) this.detailVisible = false
+                this.load()
+            } catch (e) {
+                // a refused request is already shown by the request layer
+                if (!(e && (e.isAxiosError || typeof e === 'string'))) this.$message.error(this.msg(e, 'Failed to delete the order'))
+                // it may have changed meanwhile (a payment, a pick): show it as it is now
+                if (!fromRow && this.detailVisible) this.openDetail(d, this.detailTab)
+                this.load()
+            } finally {
+                this.deletingOrder = false
+            }
+        },
         // Would the ··· menu have anything in it for this row? It only
         // holds the payment actions now — dispatch is inline.
         hasRowMenu(row) {
-            // no invoice yet: nothing to pay, credit or email
-            if (!row || row.status === 'uninvoiced') return false
+            if (!row) return false
             // Email Invoice is there for every order, credit notes included
             if (this.canEmailInvoice) return true
             if (row.status === 'credit') return false
@@ -1700,7 +1760,6 @@ export default {
                 this.$message.info('Nothing changed')
             } else if (r) {
                 const bits = [`Order saved — total ${this.money(r.totalAmount)}`]
-                if (r.invoiced) bits.push('marked as invoiced')
                 if (r.dispatch && r.dispatch.changed) bits.push('dispatch record updated')
                 this.$message.success(bits.join(' · '))
                 if (r.dispatch && r.dispatch.error) {
@@ -1755,19 +1814,16 @@ export default {
             el.innerHTML = String(str)
             return el.value
         },
-        // Uninvoiced = no invoice yet (the plain blue tag)
-        statusTag(s) { return s === 'uninvoiced' ? '' : ({ unpaid: 'danger', partial: 'warning', paid: 'success', credit: 'info' }[s] || 'info') },
-        statusLabel(s) { return { uninvoiced: 'Uninvoiced', unpaid: 'Unpaid', partial: 'Partial', paid: 'Paid', credit: 'Credit' }[s] || s },
+        statusTag(s) { return { unpaid: 'danger', partial: 'warning', paid: 'success', credit: 'info' }[s] || 'info' },
+        statusLabel(s) { return { unpaid: 'Unpaid', partial: 'Partial', paid: 'Paid', credit: 'Credit' }[s] || s },
         // ── New Order (type the lines, or import a spreadsheet) ───────
-        // opts.uninvoiced: start with "No invoice yet" ticked (the button's
-        // click passes its event, which has no such field)
-        openCreateOrder(opts) {
+        openCreateOrder() {
             const d = new Date(); const p = n => String(n).padStart(2, '0')
             this.createOrderForm = {
                 customNumber: '', vendor: '', customerName: '',
                 invoiceDate: `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`,
                 includeTax: true,
-                uninvoiced: !!(opts && opts.uninvoiced === true)
+                shippingCost: '', remark: ''
             }
             this.createOrderRows = [this.newOrderLine()]
             this.createOrderSkipped = 0
@@ -2039,9 +2095,9 @@ export default {
                     vendor: String(f.vendor || '').trim(),
                     customerName: String(f.customerName || '').trim(),
                     invoiceDate: f.invoiceDate || undefined,
+                    shippingCost: this.createOrderShipping,
                     tax: this.createOrderTax,
-                    // no invoice yet: prices are filled in later (not for a credit)
-                    uninvoiced: !!f.uninvoiced && !(this.createOrderTotal < 0),
+                    remark: String(f.remark || '').trim(),
                     lineItems: this.createOrderValidRows.map(r => ({
                         sku: String(r.sku || '').trim(),
                         imbSku: String(r.imbSku || '').trim(),
@@ -2055,7 +2111,6 @@ export default {
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 const bits = [`Order ${r.invoiceNumber} created — ${r.lines} line items, ${this.money(r.totalAmount)}`]
                 if (r.mapped) bits.push(`${r.mapped} line${r.mapped === 1 ? '' : 's'} SKU-mapped`)
-                if (r.uninvoiced) bits.push('no invoice yet')
                 if (r.dispatchId) bits.push('dispatch record made')
                 // Someone else saved an order meanwhile: this one got the
                 // number after the one the box showed — say so, and longer.
@@ -2148,7 +2203,6 @@ export default {
     background: #f0f2f5; color: #909399;
 }
 // the statuses that wait for someone carry their colour while they hold orders
-.io-tab-uninvoiced:not(.is-empty) .io-tab-n { background: #e6f4ff; color: #1890ff; }
 .io-tab-unpaid:not(.is-empty) .io-tab-n { background: #fef0f0; color: #f56c6c; }
 .io-tab-partial:not(.is-empty) .io-tab-n { background: #fdf6ec; color: #e6a23c; }
 .io-tab.is-empty .io-tab-n { background: #f5f6f8; color: #c0c4cc; }
@@ -2192,6 +2246,7 @@ export default {
 .io-li-desc { color: #303133; line-height: 1.3; }
 .io-li-sku { font-size: 12px; color: #909399; line-height: 1.3; margin-top: 1px; }
 .io-li-pager { margin-top: 8px; text-align: right; }
+.io-li-sum { display: flex; justify-content: flex-end; gap: 18px; margin-top: 8px; font-size: 13px; color: #606266; b { color: #303133; } }
 .io-nocredits { margin: 10px 0; }
 .io-paysum { margin-top: 16px; margin-left: auto; width: 320px; border-top: 1px solid #ebeef5; padding-top: 10px; }
 .io-paysum-row { display: flex; justify-content: space-between; font-size: 13px; color: #606266; padding: 3px 0; }
@@ -2230,8 +2285,6 @@ export default {
 .io-disp-more { margin-left: 10px; font-size: 12px; vertical-align: baseline; }
 // Order detail: tabs Order | Dispatch
 .io-detail-tabs { margin-top: -18px; ::v-deep .el-tabs__header { margin-bottom: 12px; } }
-.io-uninv-alert { margin-bottom: 10px; }
-.io-noprice { color: #e6a23c; font-size: 12px; }
 .io-lock-hint { float: right; font-size: 12px; font-weight: normal; color: #c0c4cc; cursor: help; }
 .io-edit-row { font-size: 12px; color: #606266; line-height: 1.8; i { color: #909399; margin-right: 4px; } }
 .io-edit-more { font-size: 12px; }
@@ -2248,6 +2301,8 @@ export default {
 .io-act-slot { display: inline-flex; justify-content: center; flex: none; }
 .io-act-print { width: 30px; }
 .io-act-more { width: 22px; }
+.io-act-del { width: 38px; }
+.io-del-btn.el-button--text { color: #ff4949; &:hover, &:focus { color: #ff7875; } }
 .el-dropdown { vertical-align: middle; }
 .io-skumap-hint { font-size: 13px; color: #606266; line-height: 1.6; margin-bottom: 12px; }
 .io-ds-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
@@ -2336,9 +2391,14 @@ export default {
 // Invoice-style totals column, right-aligned under the table.
 .io-up-totals { display: flex; flex-direction: column; align-items: flex-end; margin-top: 10px; }
 .io-up-foot { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
-.io-up-noinv { margin-top: 12px; max-width: 520px; }
-.io-up-noinv ::v-deep .el-checkbox__label { font-size: 13px; color: #303133; }
-.io-up-noinv-hint { margin: 4px 0 0 24px; font-size: 12px; color: #909399; line-height: 1.5; b { color: #409EFF; } }
+.io-up-left { flex: 1; min-width: 0; max-width: 520px; word-break: normal; }
+.io-up-remark { margin-top: 12px; }
+.io-up-remark-l { margin-bottom: 4px; font-size: 13px; color: #303133; }
+.io-up-remark ::v-deep .el-textarea__inner { font-family: inherit; font-size: 13px; line-height: 1.5; color: #303133; }
+.io-up-remark ::v-deep .el-textarea__inner:focus { border-color: #409EFF; }
+.io-ship-input { width: 124px; }
+.io-ship-input ::v-deep .el-input__inner { text-align: right; }
+.io-ship-input ::v-deep .el-input-group__prepend { padding: 0 8px; }
 .io-up-tot-row {
     display: flex; align-items: center; justify-content: space-between;
     width: 240px; padding: 3px 0;
@@ -2351,6 +2411,7 @@ export default {
     font-size: 15px; font-weight: 600; color: #303133;
 }
 /* generated invoices (no InFlow PDF) */
+.io-del-wrap { float: left; }
 .io-pdf-note { float: left; line-height: 32px; font-size: 12px; color: #909399; i { margin-right: 4px; } }
 .io-invdet-head { font-size: 13px; font-weight: 600; color: #303133; margin: 4px 0 8px; }
 .io-invdet-row { display: flex; gap: 12px; > * { flex: 1; } }

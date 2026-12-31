@@ -76,6 +76,14 @@ export function inflowInvoiceFileName(order) {
     return `${order && order.isCreditNote ? 'CreditNote' : 'Invoice'}-${no}.pdf`
 }
 
+// The number as the invoice shows it: the order's ref (custom number), when
+// it has one, follows it — "ISO-10003-(PO 77)" (user 2026-12-31).
+export function inflowInvoiceNumberText(order) {
+    const no = String((order && order.invoiceNumber) || '').trim()
+    const ref = String((order && order.customNumber) || '').replace(/\s+/g, ' ').trim()
+    return ref ? `${no}-(${ref})` : no
+}
+
 export function buildInflowInvoicePdf(order) {
     const doc = new jsPDF({ unit: 'pt', format: 'letter' })
     const parties = order.invoiceParties || {}
@@ -84,7 +92,7 @@ export function buildInflowInvoicePdf(order) {
     const title = order.isCreditNote ? 'CREDIT NOTE' : 'INVOICE'
     const raw = parseDMY(order.invoiceDateRaw)
     const dateText = raw ? inflowDay(raw) : order.invoiceDateRaw || ddmmyyyy(order.invoiceDate)
-    doc.setProperties({ title: `${order.isCreditNote ? 'CreditNote' : 'Invoice'}-${order.invoiceNumber || ''}` })
+    doc.setProperties({ title: `${order.isCreditNote ? 'CreditNote' : 'Invoice'}-${inflowInvoiceNumberText(order)}` })
 
     const font = (size, style = 'normal', color = TEXT) => {
         doc.setFont('helvetica', style)
@@ -106,19 +114,15 @@ export function buildInflowInvoicePdf(order) {
         doc.text(title, R, 59, { align: 'right' })
         font(8, 'normal', ORANGE)
         doc.text(order.isCreditNote ? 'credit note #' : 'invoice #', 441, 77)
-        doc.text('date', 441, 94)
+        // number-(ref): a long ref wraps under the number, the date moves down
         font(8, 'normal', TEXT)
-        doc.text(String(order.invoiceNumber || ''), R, 77, { align: 'right' })
-        doc.text(dateText, R, 94, { align: 'right' })
-        // the order's custom number (2026-12-30), when it has one
-        const ref = String(order.customNumber || '').trim()
-        if (ref) {
-            font(8, 'normal', ORANGE)
-            doc.text('ref #', 441, 111)
-            font(8, 'normal', TEXT)
-            doc.text(doc.splitTextToSize(ref, R - 441 - 30)[0], R, 111, { align: 'right' })
-        }
-        return Math.max(y, ref ? 111 : 94)
+        const noLines = doc.splitTextToSize(inflowInvoiceNumberText(order), R - 441 - 56).slice(0, 3)
+        noLines.forEach((ln, i) => doc.text(ln, R, 77 + i * 10, { align: 'right' }))
+        const dateY = 94 + (noLines.length - 1) * 10
+        doc.text(dateText, R, dateY, { align: 'right' })
+        font(8, 'normal', ORANGE)
+        doc.text('date', 441, dateY)
+        return Math.max(y, dateY)
     }
 
     const tableHead = (y) => {
@@ -205,8 +209,11 @@ export function buildInflowInvoicePdf(order) {
         .map(([k, v]) => [k, doc.splitTextToSize(String(v), BANK_W)])
     const bankLines = bankRows.reduce((n, r) => n + r[1].length, 0)
     const bankH = bankLines ? 15 + BANK_STEP * (bankLines - 1) : 0
+    // an order with a shipping cost gets its own line in the totals (2026-12-31)
+    const shipping = Number(order.shippingCost) > 0 ? Number(order.shippingCost) : 0
+    const SHIP_STEP = shipping ? 18.5 : 0
     let ty = y - ROW_STEP + 33
-    if (ty + Math.max(40, bankH) > BOTTOM) {
+    if (ty + Math.max(40 + SHIP_STEP, bankH) > BOTTOM) {
         doc.addPage()
         ty = Math.max(160, header() + 46)
     }
@@ -223,14 +230,16 @@ export function buildInflowInvoicePdf(order) {
     }
     font(8, 'normal', ORANGE)
     doc.text('SUB-TOTAL', 438.5, ty)
-    doc.text('TAX', 438.5, ty + 18.5)
+    if (shipping) doc.text('SHIPPING', 438.5, ty + 18.5)
+    doc.text('TAX', 438.5, ty + 18.5 + SHIP_STEP)
     font(10.5, 'normal', ORANGE)
-    doc.text('TOTAL', 438.5, ty + 39)
+    doc.text('TOTAL', 438.5, ty + 39 + SHIP_STEP)
     font(8, 'normal', TEXT)
     doc.text(money(order.subtotal), R, ty, { align: 'right' })
-    doc.text(money(order.tax), R, ty + 18.5, { align: 'right' })
+    if (shipping) doc.text(money(shipping), R, ty + 18.5, { align: 'right' })
+    doc.text(money(order.tax), R, ty + 18.5 + SHIP_STEP, { align: 'right' })
     font(12, 'normal', TEXT)
-    doc.text(money(order.totalAmount), R, ty + 39, { align: 'right' })
+    doc.text(money(order.totalAmount), R, ty + 39 + SHIP_STEP, { align: 'right' })
 
     // ── Page x of y
     const pages = doc.getNumberOfPages()

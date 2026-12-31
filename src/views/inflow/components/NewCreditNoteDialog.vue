@@ -39,8 +39,9 @@
                     </el-select>
                 </el-form-item>
                 <el-form-item class="cn-span2">
-                    <span slot="label">Reason<span class="cn-lbl-note">optional</span></span>
-                    <el-input v-model="form.reason" maxlength="500" clearable placeholder="Why the credit is given — e.g. faulty screens returned" />
+                    <span slot="label">Remark<span class="cn-lbl-note">optional</span></span>
+                    <el-input v-model="form.remark" type="textarea" :rows="2" maxlength="2000" resize="none" class="cn-remark"
+                        placeholder="e.g. why the credit is given — faulty screens returned" />
                 </el-form-item>
             </div>
         </el-form>
@@ -170,7 +171,7 @@ export default {
     },
     data() {
         return {
-            form: { customNumber: '', invoiceDate: '', vendor: '', customerName: '', reason: '', includeTax: true },
+            form: { customNumber: '', invoiceDate: '', vendor: '', customerName: '', remark: '', includeTax: true },
             rows: [newRow()],
             nextNumber: '',
             // the customer's price list ({ key, label }), told by the check
@@ -210,7 +211,7 @@ export default {
             const d = new Date(); const p = n => String(n).padStart(2, '0')
             this.form = {
                 customNumber: '', invoiceDate: `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`,
-                vendor: '', customerName: '', reason: '', includeTax: true
+                vendor: '', customerName: '', remark: '', includeTax: true
             }
             this.rows = [newRow()]
             this.priceList = null
@@ -417,7 +418,7 @@ export default {
                 const f = this.form
                 const r = await createInflowCreditNote({
                     customerName: String(f.customerName).trim(), vendor: String(f.vendor).trim(),
-                    invoiceDate: f.invoiceDate, customNumber: f.customNumber, reason: f.reason,
+                    invoiceDate: f.invoiceDate, customNumber: f.customNumber, remark: String(f.remark || '').trim(),
                     includeTax: !!f.includeTax,
                     lineItems: linesPayload(this.rows).map(l => ({ imbSku: l.imbSku, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice }))
                 })
@@ -439,6 +440,8 @@ export default {
 .cn-grid { display: grid; grid-template-columns: repeat(4, 1fr); column-gap: 14px; }
 .cn-span2 { grid-column: span 2; }
 .cn-form ::v-deep .el-form-item { margin-bottom: 10px; }
+.cn-remark ::v-deep .el-textarea__inner { font-family: inherit; font-size: 13px; line-height: 1.5; color: #303133; }
+.cn-remark ::v-deep .el-textarea__inner:focus { border-color: #409EFF; }
 .cn-form ::v-deep .el-form-item__label { padding-bottom: 2px; line-height: 20px; }
 .cn-full { width: 100%; }
 .cn-lbl-note { margin-left: 6px; font-size: 11px; font-weight: normal; color: #a8abb2; }

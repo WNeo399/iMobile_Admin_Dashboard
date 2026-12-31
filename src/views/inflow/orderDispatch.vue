@@ -21,9 +21,9 @@
             <span class="od-spacer" />
             <span class="od-meta">{{ total.toLocaleString() }} orders</span>
             <!-- A dispatch record comes from its sales order (2026-12-30):
-                 New Order makes both; the order can be priced later. -->
+                 New Order makes both. -->
             <el-button v-hasPermi="['inflow:order:create']" size="small" icon="el-icon-plus"
-                title="A dispatch record is made from its sales order — this opens New Order (the prices can come later)"
+                title="A dispatch record is made from its sales order — this opens New Order"
                 @click="newOrder">New Order</el-button>
             <el-button size="small" icon="el-icon-refresh" @click="load">Refresh</el-button>
             <el-button size="small" type="primary" icon="el-icon-search" @click="reload">Search</el-button>
@@ -95,10 +95,10 @@
                             icon="el-icon-refresh-left" @click="reopenDispatch(s.row)">Reopen</el-button>
                         <!-- Made from its order: it stays with it. A record made
                              before 2026-12-30 can still be linked, or get an
-                             (Uninvoiced) order made from it. -->
+                             order made from it. -->
                         <el-button v-if="!s.row.fromOrder" size="mini" type="text" icon="el-icon-connection" @click="openLink(s.row)">Link</el-button>
                         <el-button v-if="!s.row.linkedOrderId" v-hasPermi="['inflow:order:create']" size="mini" type="text"
-                            icon="el-icon-document-add" title="Make an Uninvoiced sales order from this record"
+                            icon="el-icon-document-add" title="Make a sales order from this record"
                             @click="openOrderFrom(s.row)">Create Order</el-button>
                         <el-button size="mini" type="text" icon="el-icon-delete" class="od-del" @click="deleteUpload(s.row)" />
                     </template>
@@ -598,13 +598,13 @@
         </el-dialog>
 
         <!-- An old record without a sales order gets one (2026-12-30): an
-             Uninvoiced order with the record's lines, priced later. New
+             order with the record's lines, priced with Edit order. New
              records are always made from their order (Sales Orders → New
              Order), so this is only for the ones made before. -->
         <el-dialog :title="'Create Sales Order — ' + (orderFrom.record ? orderFrom.record.invoiceNumber : '')"
             :visible.sync="orderFrom.visible" width="580px" :close-on-click-modal="false">
             <div class="od-up-hint">
-                Makes an <b>Uninvoiced</b> sales order from this record's
+                Makes a sales order from this record's
                 <b>{{ orderFromLines }}</b> line{{ orderFromLines === 1 ? '' : 's' }} (no prices yet) and ties the two together.
                 What was already dispatched stays as it is. Fill in the prices later on Sales Orders.
             </div>
@@ -1719,12 +1719,11 @@ export default {
         },
         // ── New Order (2026-12-30) ──
         // A dispatch record is made from its sales order: this opens Sales
-        // Orders' New Order with "No invoice yet" ticked — the order can be
-        // dispatched now and priced later.
+        // Orders' New Order.
         newOrder() {
-            this.$router.push({ path: '/inflow/salesOrders', query: { new: 'uninvoiced' } })
+            this.$router.push({ path: '/inflow/salesOrders', query: { new: '1' } })
         },
-        // ── An old record without an order: make its (Uninvoiced) order ──
+        // ── An old record without an order: make its order ──
         openOrderFrom(row) {
             const customerName = row.customerName || ''
             this.orderFrom = {
@@ -1758,7 +1757,7 @@ export default {
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 this.$message({
                     type: 'success', duration: 7000, showClose: true,
-                    message: `Order ${r.invoiceNumber} created (Uninvoiced, ${r.lines} line${r.lines === 1 ? '' : 's'})` +
+                    message: `Order ${r.invoiceNumber} created (${r.lines} line${r.lines === 1 ? '' : 's'}, no prices yet)` +
                         (r.customNumber ? ` — custom number ${r.customNumber}` : '') +
                         '. Fill in its prices on Sales Orders.'
                 })
