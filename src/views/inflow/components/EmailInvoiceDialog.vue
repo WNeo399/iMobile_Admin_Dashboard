@@ -23,10 +23,9 @@
                         </div>
                     </el-form-item>
                     <el-form-item label="To" required>
-                        <el-input ref="to" v-model="form.to" maxlength="1000" placeholder="customer@example.com" />
-                        <div v-if="!info.customerHasEmail" class="ei-hint">
-                            This customer has no email on its record — type one here (several: separate them with a comma). To keep it, add it on InFlow → Customer.
-                        </div>
+                        <!-- every address on the customer's record, all picked to start
+                             with; take some off or type another (user 2026-12-31) -->
+                        <email-tags v-model="form.to" :options="info.toOptions || []" placeholder="customer@example.com" />
                     </el-form-item>
                     <el-form-item label="CC">
                         <el-input v-model="form.cc" maxlength="1000" placeholder="Optional — separate several with a comma" />
@@ -61,12 +60,14 @@
 <script>
 import { getInflowOrder, getInflowOrderEmail, sendInflowOrderEmail } from '@/api/inflow'
 import { buildInflowInvoicePdf } from '@/utils/inflowInvoicePdf'
+import EmailTags from './EmailTags'
 
 const EMAIL_RE = /^[^\s@<>,;"()]+@[^\s@<>,;"()]+\.[^\s@<>,;"()]+$/
 const addresses = v => String(v || '').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean)
 
 export default {
     name: 'InflowEmailInvoiceDialog',
+    components: { EmailTags },
     props: {
         visible: { type: Boolean, default: false },
         // the order's row: { _id, invoiceNumber, … }
@@ -77,7 +78,7 @@ export default {
             loading: false,
             sending: false,
             info: null,
-            form: { to: '', cc: '', subject: '', body: '' }
+            form: { to: [], cc: '', subject: '', body: '' }
         }
     },
     computed: {
@@ -90,7 +91,7 @@ export default {
     methods: {
         async load() {
             this.info = null
-            this.form = { to: '', cc: '', subject: '', body: '' }
+            this.form = { to: [], cc: '', subject: '', body: '' }
             if (!this.order || !this.order._id) return
             const id = this.order._id
             this.loading = true
@@ -100,8 +101,7 @@ export default {
                 // another order was opened meanwhile
                 if (!this.order || this.order._id !== id) return
                 this.info = r
-                this.form = { to: r.to || '', cc: '', subject: r.subject || '', body: r.body || '' }
-                if (!r.to) this.$nextTick(() => { if (this.$refs.to) this.$refs.to.focus() })
+                this.form = { to: (r.toOptions || addresses(r.to)).slice(), cc: '', subject: r.subject || '', body: r.body || '' }
             } catch (e) {
                 this.fail(e, 'Failed to prepare the email')
                 this.$emit('update:visible', false)
@@ -117,7 +117,7 @@ export default {
         },
         async send() {
             const f = this.form
-            const to = addresses(f.to)
+            const to = (f.to || []).slice()
             const cc = addresses(f.cc)
             if (!to.length) { this.$message.warning("Type the customer's email address."); return }
             const wrong = to.concat(cc).find(a => !EMAIL_RE.test(a))

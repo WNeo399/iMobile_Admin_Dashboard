@@ -2,7 +2,7 @@
     <div class="inflow-customers app-container">
         <div class="ic-head">
             <el-input v-model="search" size="small" clearable class="ic-search"
-                placeholder="Search name, phone or email…" prefix-icon="el-icon-search" @input="page = 1" />
+                placeholder="Search name, contact, phone or email…" prefix-icon="el-icon-search" @input="page = 1" />
             <span class="ic-spacer" />
             <span class="ic-meta">
                 {{ filtered.length.toLocaleString() }} customers ·
@@ -22,6 +22,9 @@
             </el-table-column>
             <el-table-column prop="phone" label="Phone" width="130" show-overflow-tooltip>
                 <template slot-scope="s"><span v-if="s.row.phone">{{ s.row.phone }}</span><span v-else class="ic-muted">—</span></template>
+            </el-table-column>
+            <el-table-column prop="contactName" label="Contact" width="130" show-overflow-tooltip>
+                <template slot-scope="s"><span v-if="s.row.contactName">{{ s.row.contactName }}</span><span v-else class="ic-muted">—</span></template>
             </el-table-column>
             <el-table-column prop="email" label="Email" min-width="150" show-overflow-tooltip>
                 <template slot-scope="s"><span v-if="s.row.email">{{ s.row.email }}</span><span v-else class="ic-muted">—</span></template>
@@ -96,45 +99,55 @@
             <el-tabs v-model="detailTab" :class="['ic-tabs', { 'is-new': !detailRow }]">
                 <!-- 1. Customer Info -->
                 <el-tab-pane label="Customer Info" name="info">
-                    <el-form ref="detailForm" :model="detailForm" label-width="116px" size="small" :disabled="!canEdit"
+                    <el-form ref="detailForm" :model="detailForm" size="small" label-position="top" :disabled="!canEdit"
                         :class="['ic-form', { 'is-wide': !!detailRow }]" @submit.native.prevent>
-                        <el-form-item label="Name" required>
-                            <el-input v-model="detailForm.name" maxlength="200" :disabled="nameLocked" placeholder="Customer name" />
-                            <div v-if="nameLocked" class="ic-hint">Its orders and portal logins use this name, so it can't change.</div>
-                        </el-form-item>
-                        <el-form-item label="Phone">
-                            <el-input v-model="detailForm.phone" maxlength="60" placeholder="Phone number" />
-                        </el-form-item>
-                        <el-form-item label="Email">
-                            <el-input v-model="detailForm.email" maxlength="200" placeholder="name@example.com" />
-                        </el-form-item>
-                        <el-form-item label="Price List">
-                            <el-select v-model="detailForm.priceList" clearable placeholder="No price list" class="ic-pl-select">
-                                <el-option v-for="p in priceLists" :key="p.key" :label="p.label" :value="p.key" />
-                            </el-select>
-                            <div class="ic-hint">One of the Zoho Inventory price lists. Sales Orders → New Order fills a line's Unit Price from it (ex GST).</div>
-                        </el-form-item>
-                        <el-form-item label="Payment Terms">
-                            <el-select v-model="detailForm.paymentTermDays" clearable placeholder="No payment terms" class="ic-pl-select">
-                                <el-option v-for="d in termDays" :key="d" :label="d + ' days'" :value="d" />
-                            </el-select>
-                        </el-form-item>
-                        <el-form-item label="Discount">
-                            <el-input v-model="detailForm.discountPercent" maxlength="6" placeholder="0" class="ic-disc"><template slot="append">%</template></el-input>
-                        </el-form-item>
-                        <el-form-item label="Default Company">
-                            <el-select v-model="detailForm.defaultVendor" clearable filterable class="ic-vendor-select"
-                                :placeholder="generalVendor ? generalVendor + ' (default)' : 'No default company'">
-                                <el-option v-for="v in vendorOptions" :key="v" :label="v" :value="v" />
-                            </el-select>
-                            <div class="ic-hint">The company Sales Orders → New Order starts with for this customer. Left blank, it is {{ generalVendor ? 'the default company, ' + generalVendor : 'the company marked Default on InFlow → Company' }}.</div>
-                        </el-form-item>
-                        <el-form-item label="Address">
-                            <el-input v-model="detailForm.address" type="textarea" :rows="3" maxlength="500" placeholder="Address" />
-                        </el-form-item>
-                        <el-form-item label="Remark" class="ic-full">
-                            <el-input v-model="detailForm.remark" type="textarea" :rows="3" maxlength="2000" placeholder="Notes about this customer" />
-                        </el-form-item>
+                        <div class="ic-sec">
+                            <div class="ic-sec-title">Contact</div>
+                            <div class="ic-grid">
+                                <el-form-item label="Customer name" required class="ic-full">
+                                    <el-input v-model="detailForm.name" maxlength="200" :disabled="nameLocked" :title="nameLocked ? 'Its orders and portal logins use this name, so it can\'t change' : ''" placeholder="Customer name" />
+                                </el-form-item>
+                                <el-form-item label="Contact name">
+                                    <el-input v-model="detailForm.contactName" maxlength="100" placeholder="Who we deal with" />
+                                </el-form-item>
+                                <el-form-item label="Phone">
+                                    <el-input v-model="detailForm.phone" maxlength="60" placeholder="Phone number" />
+                                </el-form-item>
+                                <el-form-item label="Email" class="ic-full">
+                                    <email-tags v-model="detailForm.emails" :disabled="!canEdit" />
+                                </el-form-item>
+                                <el-form-item label="Address" class="ic-full">
+                                    <el-input v-model="detailForm.address" type="textarea" :rows="2" maxlength="500" placeholder="Address" />
+                                </el-form-item>
+                            </div>
+                        </div>
+                        <div class="ic-sec">
+                            <div class="ic-sec-title">Orders</div>
+                            <div class="ic-grid">
+                                <el-form-item label="Price list">
+                                    <el-select v-model="detailForm.priceList" clearable placeholder="No price list" class="ic-wide">
+                                        <el-option v-for="p in priceLists" :key="p.key" :label="p.label" :value="p.key" />
+                                    </el-select>
+                                </el-form-item>
+                                <el-form-item label="Payment terms">
+                                    <el-select v-model="detailForm.paymentTermDays" clearable placeholder="No payment terms" class="ic-wide">
+                                        <el-option v-for="d in termDays" :key="d" :label="d + ' days'" :value="d" />
+                                    </el-select>
+                                </el-form-item>
+                                <el-form-item label="Discount">
+                                    <el-input v-model="detailForm.discountPercent" maxlength="6" placeholder="0" class="ic-wide"><template slot="append">%</template></el-input>
+                                </el-form-item>
+                                <el-form-item label="Default company">
+                                    <el-select v-model="detailForm.defaultVendor" clearable filterable class="ic-wide"
+                                        :placeholder="generalVendor ? generalVendor + ' (default)' : 'No default company'">
+                                        <el-option v-for="v in vendorOptions" :key="v" :label="v" :value="v" />
+                                    </el-select>
+                                </el-form-item>
+                                <el-form-item label="Remark" class="ic-full">
+                                    <el-input v-model="detailForm.remark" type="textarea" :rows="3" maxlength="2000" placeholder="Notes about this customer" />
+                                </el-form-item>
+                            </div>
+                        </div>
                     </el-form>
                 </el-tab-pane>
 
@@ -331,6 +344,7 @@ import {
 } from '@/api/inflow'
 import { PAYMENT_TERM_DAYS, discNum, discBad, discText } from '@/utils/inflowOrderLines'
 import { checkPermi } from '@/utils/permission'
+import EmailTags, { badEmail } from './components/EmailTags'
 
 // The four Zoho Inventory price lists (the backend's CUSTOMER_PRICE_LISTS).
 const PRICE_LISTS = [
@@ -339,12 +353,13 @@ const PRICE_LISTS = [
     { key: 'svip', label: 'SVIP' },
     { key: 'wholesale', label: 'Wholesale' }
 ]
-const BLANK = { name: '', phone: '', email: '', address: '', remark: '', priceList: '', defaultVendor: '', paymentTermDays: '', discountPercent: '' }
+const BLANK = { name: '', contactName: '', phone: '', emails: [], address: '', remark: '', priceList: '', defaultVendor: '', paymentTermDays: '', discountPercent: '' }
 const NO_PAY = { count: 0, cash: 0, creditApplied: 0, availableCredit: 0 }
 const has = (v, q) => String(v || '').toLowerCase().indexOf(q) !== -1
 
 export default {
     name: 'InflowCustomers',
+    components: { EmailTags },
     data() {
         return {
             loading: false,
@@ -412,7 +427,7 @@ export default {
         filtered() {
             const q = (this.search || '').trim().toLowerCase()
             let rows = q
-                ? this.all.filter(c => [c.name, c.phone, c.email].some(v => String(v || '').toLowerCase().indexOf(q) !== -1))
+                ? this.all.filter(c => [c.name, c.contactName, c.phone, c.email].some(v => String(v || '').toLowerCase().indexOf(q) !== -1))
                 : this.all.slice()
             if (this.sort) {
                 const dir = this.order === 'ascending' ? 1 : -1
@@ -558,7 +573,7 @@ export default {
             this.detailRow = null
             this.portalCustomer = null
             this.resetTabs()
-            this.detailForm = { ...BLANK }
+            this.detailForm = { ...BLANK, emails: [] }
             this.detailVisible = true
             this.loadVendors()
         },
@@ -568,8 +583,9 @@ export default {
             this.resetTabs()
             this.detailForm = {
                 name: row.name || '',
+                contactName: row.contactName || '',
                 phone: row.phone || '',
-                email: row.email || '',
+                emails: Array.isArray(row.emails) ? row.emails.slice() : String(row.email || '').split(/[,;\s]+/).filter(Boolean),
                 address: row.address || '',
                 remark: row.remark || '',
                 priceList: row.priceList || '',
@@ -594,8 +610,9 @@ export default {
             if (discBad(f.discountPercent)) { this.$message.warning('The discount is a percentage from 0 to 100.'); return }
             const data = {
                 name: String(f.name || '').replace(/\s+/g, ' ').trim(),
+contactName: String(f.contactName || '').replace(/\s+/g, ' ').trim(),
                 phone: String(f.phone || '').trim(),
-                email: String(f.email || '').trim(),
+                email: (f.emails || []).join(', '),
                 address: String(f.address || '').trim(),
                 remark: String(f.remark || '').trim(),
                 priceList: f.priceList || '',
@@ -604,10 +621,8 @@ export default {
                 defaultVendor: f.defaultVendor || ''
             }
             if (!data.name) { this.$message.warning("Type the customer's name."); return }
-            if (data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) {
-                this.$message.warning("That email address doesn't look right.")
-                return
-            }
+            const wrong = badEmail(f.emails)
+            if (wrong) { this.$message.warning(`"${wrong}" doesn't look like an email address.`); return }
             const isNew = !this.detailRow
             if (!isNew && this.nameLocked) delete data.name
             this.detailSaving = true
@@ -813,14 +828,18 @@ export default {
 .ic-tabs.is-new ::v-deep .el-tabs__header { display: none; }
 .ic-tabs ::v-deep .el-tabs__header { margin-bottom: 14px; }
 .ic-tabs ::v-deep .el-tabs__item { font-size: 13px; }
-.ic-form ::v-deep .el-form-item { margin-bottom: 14px; }
+.ic-form ::v-deep .el-form-item { margin-bottom: 12px; }
+.ic-form ::v-deep .el-form-item__label { padding: 0; line-height: 22px; font-size: 12px; color: #909399; }
+.ic-sec { border: 1px solid #ebeef5; border-radius: 6px; padding: 12px 16px 2px; margin-bottom: 12px; background: #fff; }
+.ic-sec-title { font-size: 13px; font-weight: 600; color: #303133; margin-bottom: 8px; }
+.ic-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; }
+.ic-full { grid-column: 1 / -1; }
+.ic-wide { width: 100%; }
+
 .ic-form ::v-deep .el-textarea__inner { font-family: inherit; }
 /* Beside the other tabs the form has room for two columns. */
-.ic-form.is-wide { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; }
+.ic-form.is-wide { display: grid; grid-template-columns: 1fr 1fr; column-gap: 14px; align-items: start; }
 .ic-form.is-wide .ic-full { grid-column: 1 / -1; }
-.ic-pl-select { width: 200px; }
-.ic-disc { width: 120px; }
-.ic-vendor-select { width: 100%; }
 .ic-hint { font-size: 12px; color: #909399; line-height: 1.5; margin-top: 4px; word-break: normal; }
 .ic-tab-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .ic-tab-search { width: 220px; }
