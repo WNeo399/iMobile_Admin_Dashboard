@@ -2,7 +2,8 @@
 // InFlow PDF. Layout = InFlow's own Sales Order (the user's example
 // SalesOrder-SO-261558(CPS).pdf, 2026-12-31) — positions in points, measured
 // off it: US Letter; the vendor block top left with its bank lines under it
-// (Bank / Name / ABN / BSB + ACC); SALES ORDER + order # + date top right;
+// (Bank / Name / ABN / BSB + ACC); INVOICE (user 2026-12-31) under the order
+// number's barcode + invoice # + date top right;
 // billing / shipping address, contact, phone; payment terms; the item table
 // (ITEM, DESCRIPTION, QUANTITY, UNIT PRICE, [DISCOUNT], SUB-TOTAL); remarks
 // left of the totals (SUB-TOTAL, [SHIPPING], GST, TOTAL); "Page x of y".
@@ -16,6 +17,7 @@
 // billingAddress, shippingAddress, contact, phone } }) as the order detail
 // endpoints return it for orders without a PDF.
 import { jsPDF } from 'jspdf'
+import JsBarcode from 'jsbarcode'
 
 const ORANGE = [237, 166, 61]
 const TEXT = [88, 88, 88]
@@ -90,15 +92,31 @@ export function inflowInvoiceNumberText(order) {
     return ref ? `${no}-(${ref})` : no
 }
 
+// The order number as a Code 128 image (what the warehouse scans to pick the
+// order), or null when it holds a character Code 128 can't carry.
+const BAR_SCALE = 4
+function orderBarcode(value) {
+    try {
+        const canvas = document.createElement('canvas')
+        JsBarcode(canvas, String(value), { format: 'CODE128', displayValue: false, margin: 0, width: BAR_SCALE, height: 120 })
+        return { png: canvas.toDataURL('image/png'), modules: canvas.width / BAR_SCALE }
+    } catch (e) {
+        return null
+    }
+}
+
 export function buildInflowInvoicePdf(order) {
     const doc = new jsPDF({ unit: 'pt', format: 'letter' })
     const parties = order.invoiceParties || {}
     const vendor = parties.vendor || { name: order.vendor || '' }
     const customer = parties.customer || { name: order.customerName || '' }
-    const title = order.isCreditNote ? 'CREDIT NOTE' : 'SALES ORDER'
+    const title = order.isCreditNote ? 'CREDIT NOTE' : 'INVOICE'
+    // the system number alone (never the ref) — the number picking looks up
+    const barNo = String(order.invoiceNumber || '').trim()
+    const bar = !order.isCreditNote && barNo ? orderBarcode(barNo) : null
     const raw = parseDMY(order.invoiceDateRaw)
     const dateText = raw ? inflowDay(raw) : order.invoiceDateRaw || ddmmyyyy(order.invoiceDate)
-    doc.setProperties({ title: `${order.isCreditNote ? 'CreditNote' : 'SalesOrder'}-${inflowInvoiceNumberText(order)}` })
+    doc.setProperties({ title: `${order.isCreditNote ? 'CreditNote' : 'Invoice'}-${inflowInvoiceNumberText(order)}` })
 
     const font = (size, style = 'normal', color = TEXT) => {
         doc.setFont('helvetica', style)
@@ -108,7 +126,7 @@ export function buildInflowInvoicePdf(order) {
     const hasDiscount = (order.lineItems || []).some(li => Number(li && li.discount) > 0)
 
     // ── the block every page starts with: vendor (+ its bank lines) on the
-    // left, SALES ORDER / order # / date on the right
+    // left, INVOICE / invoice # / date on the right
     const header = () => {
         let y = 51.5
         font(7.5, 'bold', TEXT)
@@ -126,18 +144,28 @@ export function buildInflowInvoicePdf(order) {
         ).filter(Boolean)
         bank.forEach((ln, i) => { y += i ? 9.7 : 12.3; doc.text(ln, L, y) })
 
+        if (bar) {
+            const w = Math.min(170, bar.modules * 1.05)
+            doc.addImage(bar.png, 'PNG', R - w, 28, w, 26)
+        }
         font(19, 'normal', ORANGE)
         doc.text(title, R, 78.5, { align: 'right' })
-        font(9, 'normal', ORANGE)
-        doc.text(order.isCreditNote ? 'credit note #' : 'order #', 442.7, 94.6)
-        // number-(ref): a long ref wraps under the number, the date moves down
+        // number-(ref): the labels move left to keep it on one line; a very
+        // long ref wraps under the number and the date moves down
+        const noLabel = order.isCreditNote ? 'credit note #' : 'invoice #'
         font(9, 'normal', TEXT)
-        const noLines = doc.splitTextToSize(inflowInvoiceNumberText(order), R - 442.7 - 58).slice(0, 3)
+        const noText = inflowInvoiceNumberText(order)
+        const gap = doc.getTextWidth(noLabel) + 14
+        const labelX = Math.max(340, Math.min(442.7, R - doc.getTextWidth(noText) - gap))
+        const noLines = doc.splitTextToSize(noText, R - labelX - gap).slice(0, 3)
+        font(9, 'normal', ORANGE)
+        doc.text(noLabel, labelX, 94.6)
+        font(9, 'normal', TEXT)
         noLines.forEach((ln, i) => doc.text(ln, R, 94.6 + i * 11, { align: 'right' }))
         const dateY = 112.6 + (noLines.length - 1) * 11
         doc.text(dateText, R, dateY, { align: 'right' })
         font(9, 'normal', ORANGE)
-        doc.text('date', 442.7, dateY)
+        doc.text('date', labelX, dateY)
         return Math.max(y, dateY)
     }
 

@@ -1171,8 +1171,11 @@ export default {
             this.$set(this.dispatchRecord, 'orderedQty', ordered)
             this.$set(this.dispatchRecord, 'dispatchedQty', dispatched)
             this.$set(this.dispatchRecord, 'dispatchStatus',
-                this.dispatchRecord.closed && dispatched < ordered ? 'closed'
-                    : dispatched <= 0 ? 'pending' : dispatched < ordered ? 'partial' : 'dispatched')
+                // a line over its quantity never makes up for one that is short
+                (() => {
+                    const short = items.some(li => li && !li.removed && this.remainingOf(li) > 0)
+                    return this.dispatchRecord.closed && short ? 'closed' : dispatched <= 0 ? 'pending' : short ? 'partial' : 'dispatched'
+                })())
         },
         // ── Inline SKU editing in the dispatch dialog ────────────────
         // Any line can take a SKU here. With a barcode the save goes into

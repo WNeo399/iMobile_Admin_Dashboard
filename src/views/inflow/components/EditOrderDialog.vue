@@ -4,9 +4,10 @@
          order's dispatch record follows. A quantity can't go under what is
          already dispatched, and a line with a dispatch can't be removed or
          become another item. -->
-    <!-- Shown straight in the order window, in place of its Line items
-         table (user 2026-12-31) — no button, no window of its own. -->
-    <div class="eo-inline">
+    <!-- Its own window again (user 2026-12-31, after a short try at editing
+         straight in the order window). -->
+    <el-dialog :title="(matchDispatched ? 'Update order to what was dispatched — ' : 'Edit order — ') + (order ? order.invoiceNumber : '')" :visible="visible" width="1120px" top="5vh"
+        append-to-body :close-on-click-modal="false" @open="reset" @opened="fitBoxes" @update:visible="v => $emit('update:visible', v)">
         <div v-if="order">
             <div class="eo-head">
                 <span class="eo-title">Line items</span>
@@ -51,7 +52,7 @@
                 <el-table-column label="Qty" width="110" align="center">
                     <template slot-scope="s">
                         <!-- − stops at what is already dispatched -->
-                        <qty-stepper v-model="s.row.quantity" class="eo-num" :min="s.row.dispatched" :bad="qtyBad(s.row)" />
+                        <qty-stepper v-model="s.row.quantity" class="eo-num" :min="floor(s.row)" :bad="qtyBad(s.row)" />
                         <div v-if="state(s.row) === 'changed' && num(s.row.quantity) !== s.row.from.quantity" class="eo-was">was {{ s.row.from.quantity }}</div>
                     </template>
                 </el-table-column>
@@ -97,7 +98,7 @@
             </div>
 
             <div class="eo-foot">
-                <div class="eo-foot-left"><slot name="beside-totals" /></div>
+                <div class="eo-foot-left" />
                 <div class="eo-totals">
                     <!-- one rate for every line; each line's own is in its Disc % box -->
                     <div class="eo-tot-row">
@@ -130,25 +131,33 @@
                 </div>
             </div>
         </div>
-        <div v-if="order && (dirty || badRows)" class="eo-save">
+        <span slot="footer">
             <span class="eo-note">{{ changeNote }}</span>
-            <el-button size="small" :disabled="saving" @click="reset">Undo changes</el-button>
+            <el-button size="small" @click="$emit('update:visible', false)">Cancel</el-button>
             <el-button size="small" type="primary" :loading="saving" :disabled="!canSave" @click="save">
                 Save order
             </el-button>
-        </div>
-    </div>
+        </span>
+    </el-dialog>
 </template>
 
 <script>
 import { updateInflowOrderLines, getInflowCustomerPrices } from '@/api/inflow'
-import { editRow, rowBlank, rowHasName, rowError, rowState, rowSub, rowNet, commonRate, ratesMixed, setAllRates, rowPrice, qtyBad, priceBad, lineNum, round2, linesPayload, totalsOf, shipNum, shipBad, shipText, discNum, discBad, discText } from '@/utils/inflowOrderLines'
+import { editRow, rowBlank, rowHasName, rowError, rowState, rowSub, rowNet, commonRate, ratesMixed, setAllRates, rowPrice, qtyBad, priceBad, lineNum, round2, linesPayload, totalsOf, shipNum, shipBad, shipText, discNum, discBad, discText, qtyFloor } from '@/utils/inflowOrderLines'
 import QtyStepper from './QtyStepper'
 
 export default {
     name: 'InflowEditOrderDialog',
     components: { QtyStepper },
     props: {
+        visible: { type: Boolean, default: false },
+        // Open with the order already brought to what was dispatched (user
+        // 2026-12-31): each line at its dispatched quantity, lines with
+        // nothing dispatched taken off, the items picked that are not on
+        // the order (extras: [{ sku, name, qty }]) added. Nothing is saved
+        // until Save order.
+        matchDispatched: { type: Boolean, default: false },
+        extras: { type: Array, default: () => [] },
         // the order as GET /inflow/salesorders/:id gives it (lines with lineKey + dispatchedQty)
         order: { type: Object, default: null },
         // Zoho product search for the SKU column: (query, callback)
@@ -161,23 +170,11 @@ export default {
     },
     watch: {
         // a line filled in gets an empty one under it, ready to type (user 2026-12-31)
-        needsLine(v) { if (v) this.rows.push(this.blankRow()) },
-        // another order, or this one loaded again after a save
-        order() { this.reset() }
+        needsLine(v) { if (v && this.visible) this.rows.push(this.blankRow()) }
     },
-    created() { this.reset() },
-    // The description boxes size themselves to their text, and measure it
-    // at the width they have at that moment — so they are measured again
-    // whenever the table gets its real width (first draw, tab shown again).
-    mounted() {
-        if (typeof ResizeObserver === 'undefined') return
-        this.widthWatch = new ResizeObserver(() => { this.fitBoxes(); setTimeout(() => this.fitBoxes(), 250) })
-        if (this.$refs.table && this.$refs.table.$el) this.widthWatch.observe(this.$refs.table.$el)
-    },
-    beforeDestroy() { if (this.widthWatch) this.widthWatch.disconnect() },
     computed: {
         needsLine() { return !this.rows.length || !rowBlank(this.rows[this.rows.length - 1]) },
-        hasDispatch() { return !!(this.order && this.order.dispatchLinked) },
+        hasDispatch() { return !!(this.order && (this.order.dispatchLinked || this.order.dispatchVia === 'pick')) },
         liveRows() { return this.rows.filter(r => !rowBlank(r)) },
         units() { return this.liveRows.reduce((s, r) => s + lineNum(r.quantity), 0) },
         totals() { return totalsOf(this.rows, this.includeTax, this.shipping) },
@@ -229,8 +226,36 @@ export default {
             this.shipping = shipText(o.shippingCost)
             this.includeTax = this.taxWas = Number(o.tax) !== 0 || !(Number(o.subtotal) + shipNum(o.shippingCost))
             this.saving = false
+            if (this.matchDispatched) this.applyDispatched()
             this.$nextTick(() => this.fitBoxes())
         },
+        applyDispatched() {
+            const keep = []
+            for (const r of this.rows) {
+                if (!r.from) continue
+                if (r.dispatched > 0) { r.quantity = String(r.dispatched); keep.push(r) } else this.removed.push(r)
+            }
+            const added = (this.extras || []).filter(x => x && Number(x.qty) > 0).map(x =>
+                Object.assign(editRow(), { imbSku: x.sku || '', description: x.name || '', quantity: String(Number(x.qty)), discount: this.discount || '' }))
+            this.rows = keep.concat(added, [this.blankRow()])
+            this.priceAdded(added)
+        },
+        // the added items at the customer's price-list price, where there is one
+        async priceAdded(rows) {
+            const name = String((this.order && this.order.customerName) || '').trim()
+            const skus = [...new Set(rows.map(r => r.imbSku).filter(Boolean))]
+            if (!name || !skus.length) return
+            try {
+                const r = await getInflowCustomerPrices(name, skus)
+                if (!r || !r.priceList || !r.prices) return
+                for (const row of rows) {
+                    const p = r.prices[row.imbSku]
+                    if (p != null && !String(row.unitPrice || '').trim()) { row.unitPrice = Number(p).toFixed(2); row.autoPrice = row.unitPrice }
+                }
+            } catch (e) { /* no price list price: it is typed */ }
+        },
+        // The description boxes size themselves to their text at the width
+        // they have at that moment: measured again once the window is open.
         fitBoxes() {
             const t = this.$refs.table
             if (!t || !t.$el || !t.$el.offsetWidth) return
@@ -239,7 +264,7 @@ export default {
         blank: rowBlank, hasName: rowHasName, err: rowError, state: rowState, sub: rowSub, net: rowNet, price: rowPrice, discBad,
         // an empty line, at the rate last set for all lines
         blankRow() { return Object.assign(editRow(), { discount: this.discount || '' }) },
-        qtyBad, priceBad, num: lineNum,
+        qtyBad, priceBad, num: lineNum, floor: qtyFloor,
         money(v) {
             const n = Number(v)
             if (!isFinite(n)) return '—'
@@ -328,6 +353,7 @@ export default {
                 })
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 this.$emit('saved', r)
+                this.$emit('update:visible', false)
             } catch (e) {
                 // a refused save is reported by the request layer
                 if (!(e && (e.isAxiosError || typeof e === 'string'))) this.$message.error((e && e.message) || 'Failed to save the order')

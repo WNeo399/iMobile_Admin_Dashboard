@@ -193,7 +193,7 @@
                         <el-table-column label="Status" width="98" align="center"><template slot-scope="s"><el-tag v-if="s.row.pendingApproval" size="mini" type="warning" effect="plain">Pending</el-tag><el-tag v-else size="mini" :type="statusTag(s.row.status)">{{ statusLabel(s.row.status) }}</el-tag></template></el-table-column>
                         <el-table-column label="Dispatch" width="98" align="center">
                             <template slot-scope="s">
-                                <el-tag v-if="s.row.dispatchLinked" size="mini" effect="plain" :type="dispatchTag(s.row.dispatchStatus)"
+                                <el-tag v-if="s.row.dispatchLinked || s.row.dispatchVia === 'pick'" size="mini" effect="plain" :type="dispatchTag(s.row.dispatchStatus)"
                                     :title="`${s.row.dispatchDispatchedQty || 0} of ${s.row.dispatchOrderedQty || 0} dispatched`">{{ dispatchLabel(s.row.dispatchStatus) }}</el-tag>
                                 <span v-else class="ic-muted">—</span>
                             </template>

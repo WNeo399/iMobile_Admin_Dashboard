@@ -45,18 +45,25 @@ export const rowHasName = (r) => !!(text(r.sku) || text(r.imbSku) || text(r.desc
 export const rowBlank = (r) => !r.key && !rowHasName(r) && (!text(r.quantity) || text(r.quantity) === NEW_QTY) && !text(r.unitPrice)
 
 // What is wrong with a row ('' = fine). Only one reason at a time.
+// The lowest quantity a line can take: what is dispatched — or, on a line the
+// warehouse picked over its quantity (2026-12-31), the quantity it has.
+export function qtyFloor(r) {
+    const d = Number(r && r.dispatched) || 0
+    const was = r && r.from ? Number(r.from.quantity) || 0 : 0
+    return was > 0 && was < d ? was : d
+}
 export function rowError(r) {
     if (rowBlank(r)) return ''
     if (!rowHasName(r)) return 'Needs a description, a barcode or a SKU'
     const q = lineNum(r.quantity)
     if (!(q > 0)) return 'The quantity must be above 0'
-    if (q < r.dispatched) return `${r.dispatched} already dispatched — the quantity can't be less`
+    if (q < qtyFloor(r)) return `${r.dispatched} already dispatched — the quantity can't be less`
     const p = text(r.unitPrice) === '' ? 0 : Number(text(r.unitPrice).replace(/[$,\s]/g, ''))
     if (!isFinite(p) || p < 0) return 'The price must be 0 or more'
     if (discBad(r.discount)) return 'The discount is a percentage from 0 to 100'
     return ''
 }
-export const qtyBad = (r) => !rowBlank(r) && (!(lineNum(r.quantity) > 0) || lineNum(r.quantity) < r.dispatched)
+export const qtyBad = (r) => !rowBlank(r) && (!(lineNum(r.quantity) > 0) || lineNum(r.quantity) < qtyFloor(r))
 export const priceBad = (r) => {
     if (rowBlank(r)) return false
     const p = text(r.unitPrice) === '' ? 0 : Number(text(r.unitPrice).replace(/[$,\s]/g, ''))

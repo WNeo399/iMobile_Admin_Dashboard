@@ -246,6 +246,11 @@ export function markInflowOrderDispatched(id) {
   return request({ url: `/inflow/salesorders/${id}/mark-dispatched`, method: 'post' })
 }
 // The dispatch record linked to a sales order (or null).
+// The PDA picks of one order and what was marked as dispatched by hand —
+// for an order without a dispatch record (2026-12-31)
+export function getInflowOrderPicks(id) {
+  return request({ url: `/inflow/salesorders/${id}/picks`, method: 'get' })
+}
 export function getInflowOrderDispatch(id) {
   return request({ url: `/inflow/salesorders/${id}/dispatch`, method: 'get' })
 }
