@@ -240,6 +240,11 @@ export function deleteInflowSkuMapping(id) {
 export function resolveInflowSkuMap(barcodes) {
   return request({ url: '/inflow/skumap/resolve', method: 'post', data: { barcodes } })
 }
+// Mark the whole order as dispatched by hand: what is left goes out as one
+// batch and no stock is deducted in Zoho.
+export function markInflowOrderDispatched(id) {
+  return request({ url: `/inflow/salesorders/${id}/mark-dispatched`, method: 'post' })
+}
 // The dispatch record linked to a sales order (or null).
 export function getInflowOrderDispatch(id) {
   return request({ url: `/inflow/salesorders/${id}/dispatch`, method: 'get' })

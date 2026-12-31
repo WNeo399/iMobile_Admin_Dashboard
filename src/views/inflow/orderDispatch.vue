@@ -1,5 +1,8 @@
 <template>
-    <div class="inflow-dispatch app-container">
+    <!-- embedded: the work screen alone, for one sales order — shown in the
+         order window's Dispatch tab (2026-12-31) -->
+    <div :class="embedded ? 'inflow-dispatch od-embedded' : 'inflow-dispatch app-container'">
+        <template v-if="!embedded">
         <div class="od-filters">
             <el-input v-model="query.search" size="small" clearable class="f-search"
                 placeholder="Search number / custom number / customer / SKU…" prefix-icon="el-icon-search"
@@ -112,8 +115,11 @@
                 :current-page="query.page" @current-change="onPage" @size-change="onSize" />
         </div>
 
+        </template>
+        <div v-if="embedded && embedLoading && !dispatchRecord" v-loading="true" class="od-embed-loading" />
+
         <!-- Dispatch dialog — line items, scan-to-batch, batch history -->
-        <el-dialog :visible.sync="dispatchVisible" width="1080px" top="4vh" @close="resetDispatch">
+        <dispatch-shell :inline="embedded" :visible.sync="dispatchVisible" width="1080px" top="4vh" @close="resetDispatch">
             <div v-if="dispatchRecord" slot="title" class="od-dlg-title">
                 <template v-if="!titleEdit.on">
                     Dispatch — {{ dispatchRecord.invoiceNumber }}
@@ -336,6 +342,8 @@
                                     {{ b.row.by || '—' }}
                                     <el-tag v-if="b.row.pick" size="mini" effect="plain" class="od-pick-tag"
                                         title="Picked on the PDA. To change its quantities, pick the order again (Picking page or Pick Records).">Pick</el-tag>
+                                    <el-tag v-else-if="b.row.manual" size="mini" type="warning" effect="plain" class="od-pick-tag"
+                                        title="Marked as dispatched by hand in Sales Orders — no stock deducted">Manual</el-tag>
                                 </template>
                             </el-table-column>
                             <el-table-column label="Lines" width="70" align="right">
@@ -375,7 +383,7 @@
                                         :title="'Zoho inventory adjustment ' + b.row.inventoryAdjustmentId">Deducted</el-tag>
                                     <el-tag v-else-if="b.row.inventoryAdjustmentError" size="mini" type="danger" effect="plain"
                                         :title="b.row.inventoryAdjustmentError + (b.row.pick ? ' — retry it in Pick Records' : '')">Failed</el-tag>
-                                    <span v-else class="od-dim" :title="b.row.inventoryAdjustmentNote || ''">—</span>
+                                    <span v-else class="od-dim" :title="b.row.inventoryAdjustmentNote || ''">{{ b.row.manual ? 'Not deducted' : '—' }}</span>
                                 </template>
                             </el-table-column>
                             <el-table-column label="" width="190" align="center">
@@ -404,7 +412,7 @@
                     <i v-if="returnPrefix.saving" class="el-icon-loading od-rc-state" />
                     <i v-else-if="returnPrefix.saved" class="el-icon-circle-check od-rc-state od-rc-ok" />
                 </div>
-                <el-button size="small" @click="dispatchVisible = false">Close</el-button>
+                <el-button v-if="!embedded" size="small" @click="dispatchVisible = false">Close</el-button>
                 <!-- Item labels straight from the order — no batch needed (the
                      label's date is today). Counts follow the REMAINING
                      quantities so a partial dispatch never double-prints;
@@ -422,7 +430,7 @@
                         @click="printAllDispatchLabels">Print Labels ({{ dispatchLabelUnits }})</el-button>
                 </template>
             </span>
-        </el-dialog>
+        </dispatch-shell>
 
         <!-- A purchase order line, from its tag on a dispatch line: details
              only, over the dispatch dialog, which stays open (2026-11-02). -->
@@ -586,7 +594,7 @@
         </el-dialog>
 
         <!-- Packing list preview -->
-        <el-dialog :title="packTitle" :visible.sync="packVisible" width="60%" top="5vh" @close="cleanupPack">
+        <el-dialog :title="packTitle" :visible.sync="packVisible" width="60%" top="5vh" append-to-body @close="cleanupPack">
             <div class="od-pack-wrap">
                 <iframe v-if="packUrl" :src="packUrl" class="od-pack-frame" title="Packing list" />
             </div>
@@ -700,11 +708,20 @@ import { buildItemLabelPdf, itemLabelFileName, buildBatchLabelsPdf, batchLabelsF
 import { createOrders } from '@/api/sparePartsPurchase'
 import { ACTION_LABELS, fmtDay, fmtWhen, yuan, dhlLink, detailText } from '@/views/sparePartsPurchase/shared'
 import { hasPermission } from '@/utils/permission'
+import DispatchShell from './components/DispatchShell'
 
 export default {
     name: 'InflowOrderDispatch',
+    components: { DispatchShell },
+    props: {
+        // the work screen alone, in the page it is put in (no list, no dialog)
+        embedded: { type: Boolean, default: false },
+        // …for this sales order's dispatch record
+        orderId: { type: String, default: '' }
+    },
     data() {
         return {
+            embedLoading: false,
             loading: false,
             rows: [],
             total: 0,
@@ -783,6 +800,12 @@ export default {
         }
     },
     computed: {
+        // what the order window shows of this record: it is told when any of it changes
+        embedSig() {
+            const d = this.dispatchRecord
+            if (!d) return ''
+            return [d._id, d.dispatchStatus, d.dispatchedQty, d.orderedQty, (d.dispatchBatches || []).length, d.closed ? 1 : 0].join('|')
+        },
         // may raise Spare Parts Purchase lines (iMobile staff and the parts supplier; not the front desk)
         poNotes() {
             const d = this.poDetail || {}
@@ -857,7 +880,13 @@ export default {
             return items.filter(li => li && !li.removed && this.remainingOf(li) === 0).length
         }
     },
+    watch: {
+        orderId() { if (this.embedded) this.loadEmbedded() },
+        // embedded: the order window follows what is done here
+        embedSig(v, was) { if (this.embedded && was && v && v !== was) this.$emit('changed') }
+    },
     created() {
+        if (this.embedded) { this.loadEmbedded(); return }
         this.applyRouteSearch()
         this.load()
         this.loadCustomers()
@@ -865,6 +894,7 @@ export default {
     // Page is kept alive — refresh when the user navigates back, applying
     // any search handed over via the route (e.g. an Owing Stocks chip).
     activated() {
+        if (this.embedded) return
         this.applyRouteSearch()
         this.load()
     },
@@ -880,7 +910,32 @@ export default {
                 this.$router.replace({ query: {} })
             }
         },
+        // Embedded: the one record of this.orderId, opened straight away.
+        // keep = refresh it where it stands (tab and filter stay).
+        async loadEmbedded(keep) {
+            if (!this.orderId) { this.resetDispatch(); return }
+            const id = this.orderId
+            this.embedLoading = true
+            try {
+                const r = await getInflowDispatch({ orderId: id, page: 1, pageSize: 1, status: '' })
+                if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                if (id !== this.orderId) return
+                const row = (r.rows || [])[0]
+                if (!row) { this.resetDispatch(); return }
+                if (keep && this.dispatchRecord && String(this.dispatchRecord._id) === String(row._id)) {
+                    this.dispatchRecord = row
+                    if (this.lineOrder.length !== (row.lineItems || []).length) this.lineOrder = this.sortedLineOrder(row.lineItems || [])
+                } else {
+                    this.openDispatch(row)
+                }
+            } catch (e) {
+                this.$message.error(this.msg(e, 'Failed to load the dispatch record'))
+            } finally {
+                this.embedLoading = false
+            }
+        },
         async load() {
+            if (this.embedded) { await this.loadEmbedded(true); this.$emit('changed'); return }
             this.loading = true
             try {
                 // The status ticks travel as a comma list.
@@ -1937,6 +1992,8 @@ export default {
 </script>
 
 <style lang="scss" scoped>
+.od-embedded { padding: 0; }
+.od-embed-loading { height: 120px; }
 .inflow-dispatch { padding: 12px 16px; }
 .od-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .f-search { width: 260px; }

@@ -1,19 +1,13 @@
 <template>
-    <!-- The remark of an order or a credit note (user 2026-12-31): the
-         dashboard's own note — shown here, edited in place. It is not printed
-         on the invoice and not shown to the customer. -->
+    <!-- The remark of an order or a credit note (user 2026-12-31): typed
+         straight into the box, saved when the box is left. -->
     <div class="rk">
         <div class="rk-head">Remark
-            <el-button v-if="canEdit && !editing" type="text" size="mini" icon="el-icon-edit" class="rk-edit" @click="start">{{ value ? 'Edit' : 'Add' }}</el-button>
+            <i v-if="saving" class="el-icon-loading rk-state" />
+            <i v-else-if="saved" class="el-icon-circle-check rk-state rk-ok" />
         </div>
-        <template v-if="editing">
-            <el-input ref="box" v-model="draft" type="textarea" :rows="3" :maxlength="max" show-word-limit resize="none"
-                class="rk-box" @keydown.native.esc.stop="cancel" />
-            <div class="rk-acts">
-                <el-button size="mini" :disabled="saving" @click="cancel">Cancel</el-button>
-                <el-button size="mini" type="primary" :loading="saving" :disabled="!changed" @click="submit">Save</el-button>
-            </div>
-        </template>
+        <el-input v-if="canEdit" v-model="draft" type="textarea" :autosize="{ minRows: 2, maxRows: 8 }" :maxlength="max"
+            resize="none" class="rk-box" @blur="submit" @input="saved = false" />
         <div v-else-if="value" class="rk-text">{{ value }}</div>
         <div v-else class="rk-none">No remark.</div>
     </div>
@@ -30,29 +24,23 @@ export default {
         max: { type: Number, default: 2000 }
     },
     data() {
-        return { editing: false, draft: '', saving: false }
+        return { draft: this.value || '', saving: false, saved: false }
     },
     computed: {
         changed() { return this.clean(this.draft) !== (this.value || '') }
     },
+    watch: {
+        // changed from outside while nothing is being typed here
+        value(v) { if (!this.saving && this.clean(this.draft) !== (v || '')) this.draft = v || '' }
+    },
     methods: {
         clean(v) { return String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').trim() },
-        start() {
-            this.draft = this.value || ''
-            this.editing = true
-            this.$nextTick(() => { if (this.$refs.box) this.$refs.box.focus() })
-        },
-        cancel() {
-            if (this.saving) return
-            this.editing = false
-        },
         async submit() {
             if (this.saving || !this.changed) return
             this.saving = true
             try {
-                const saved = await this.save(this.clean(this.draft))
-                this.editing = false
-                this.$message.success(saved ? 'Remark saved' : 'Remark removed')
+                this.draft = await this.save(this.clean(this.draft))
+                this.saved = true
             } catch (e) {
                 // a refused save is reported by the request layer
                 if (!(e && (e.isAxiosError || typeof e === 'string'))) this.$message.error((e && e.message) || 'Failed to save the remark')
@@ -66,13 +54,12 @@ export default {
 
 <style lang="scss" scoped>
 .rk-head { font-weight: 600; font-size: 13px; color: #303133; margin: 14px 0 6px; }
-.rk-edit { float: right; padding: 0; font-weight: normal; }
+.rk-state { margin-left: 6px; font-weight: normal; color: #909399; }
+.rk-ok { color: #67c23a; }
 .rk-text {
     padding: 8px 10px; border: 1px solid #ebeef5; border-radius: 4px; background: #fafafa;
     font-size: 13px; line-height: 1.5; color: #303133; white-space: pre-wrap; word-break: break-word;
 }
 .rk-none { color: #909399; font-size: 12px; }
 .rk-box ::v-deep .el-textarea__inner { font-family: inherit; font-size: 13px; line-height: 1.5; color: #303133; }
-.rk-box ::v-deep .el-textarea__inner:focus { border-color: #409EFF; }
-.rk-acts { margin-top: 6px; text-align: right; }
 </style>

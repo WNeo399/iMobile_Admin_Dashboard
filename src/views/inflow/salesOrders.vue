@@ -134,7 +134,7 @@
 
         <!-- Detail dialog — tabs Order | Dispatch (2026-12-30): the order's
              dispatch status and history live in its own detail. -->
-        <el-dialog :visible.sync="detailVisible" width="900px" top="5vh">
+        <el-dialog :visible.sync="detailVisible" :width="inlineEdit || (detailTab === 'dispatch' && orderDispatch) ? '1120px' : '900px'" top="5vh" custom-class="io-detail-dlg" :before-close="closeDetail">
             <template slot="title">
                 <span class="el-dialog__title">{{ detail ? detail.invoiceNumber : 'Order' }}</span>
                 <!-- an ISO- number is the system's: it is never renamed (2026-12-30) -->
@@ -227,13 +227,17 @@
                         </el-descriptions-item>
                     </el-descriptions>
 
+                    <!-- made in the dashboard and not paid: the lines are edited right
+                         here, in place of the table (user 2026-12-31) -->
+                    <edit-order-dialog v-if="inlineEdit" ref="orderEditor" :key="'eo' + detail._id" class="io-inline-edit"
+                        :order="detail" :fetch-sku="fetchSkuSuggestions" @saved="onOrderEdited">
+                        <!-- the remark sits beside the totals -->
+                        <remark-section slot="beside-totals" :key="'rk' + detail._id" class="io-rk-side" :value="detail.remark || ''" :can-edit="canCreate" :save="saveOrderRemark" />
+                    </edit-order-dialog>
+                    <template v-else>
                     <div class="io-sub">Line items <span v-if="detail.lineItems && detail.lineItems.length" class="io-count">({{ detail.lineItems.length }})</span>
-                        <!-- made in the dashboard and not paid: lines, quantities
-                             and prices can change (2026-12-30) -->
-                        <el-button v-if="canCreate && detail.linesEditable" type="text" size="mini"
-                            icon="el-icon-edit" class="io-price-btn" @click="openEditOrder">Edit order</el-button>
                         <!-- an unpaid order from InFlow: its line prices only (2026-12-18) -->
-                        <el-button v-else-if="canCreate && canEditPrices" type="text" size="mini"
+                        <el-button v-if="canCreate && canEditPrices" type="text" size="mini"
                             icon="el-icon-edit" class="io-price-btn" @click="openPriceEdit">Edit prices</el-button>
                         <el-tooltip v-else-if="detail.source === 'upload' && detail.linesLockReason" placement="top" :content="detail.linesLockReason">
                             <span class="io-lock-hint"><i class="el-icon-lock" /> Lines locked</span>
@@ -286,9 +290,10 @@
                         <span>GST <b>{{ money(detail.tax) }}</b></span>
                         <span>Total <b>{{ money(detail.totalAmount) }}</b></span>
                     </div>
+                    </template>
 
                     <!-- the remark: the dashboard's own note, edited in place (2026-12-31) -->
-                    <remark-section v-if="detail.lineItems" :key="'rk' + detail._id" :value="detail.remark || ''" :can-edit="canCreate" :save="saveOrderRemark" />
+                    <remark-section v-if="detail.lineItems && !inlineEdit" :key="'rk' + detail._id" :value="detail.remark || ''" :can-edit="canCreate" :save="saveOrderRemark" />
 
 
                     <!-- what was changed on the order after it was made -->
@@ -352,109 +357,15 @@
                                 <span class="io-ds-progress"><b>{{ orderDispatch.dispatchedQty }}</b> / {{ orderDispatch.orderedQty }} units dispatched</span>
                                 <span v-if="orderDispatch.invoiceNumber !== detail.invoiceNumber" class="io-ds-progress">· record {{ orderDispatch.invoiceNumber }}</span>
                                 <span class="io-spacer" />
+                                <!-- everything left goes out by hand, no stock deducted (2026-12-31) -->
+                                <el-button v-if="canMarkDispatched" size="mini" icon="el-icon-check" :loading="markingDispatched"
+                                    @click="markDispatched">Mark as dispatched</el-button>
                                 <el-button v-if="canPrintPick(detail)" size="mini" icon="el-icon-printer"
                                     :loading="pickSheetLoading === detail._id" @click="printPickSheet(detail)">Print pick sheet</el-button>
-                                <el-button size="mini" icon="el-icon-box" @click="goDispatchPage(orderDispatch)">Open in Order Dispatch</el-button>
                             </div>
-                            <div v-if="orderDispatch.dispatchStatus === 'closed'" class="io-ds-closed">
-                                <i class="el-icon-circle-close" /> Closed{{ (orderDispatch.closed || {}).by ? ' by ' + orderDispatch.closed.by : '' }}{{ (orderDispatch.closed || {}).at ? ' on ' + dateOnly(orderDispatch.closed.at) : '' }} —
-                                what was not dispatched stays undispatched.<template v-if="(orderDispatch.closed || {}).note"> "{{ orderDispatch.closed.note }}"</template>
-                            </div>
-
-                            <div class="io-sub">Lines <span class="io-count">({{ (orderDispatch.lineItems || []).length }})</span></div>
-                            <el-table :data="orderDispatch.lineItems || []" size="mini" border :max-height="230">
-                                <el-table-column label="Item" min-width="260">
-                                    <template slot-scope="l">
-                                        <div class="io-li-desc">{{ l.row.description || '—' }}</div>
-                                        <div class="io-li-sku">
-                                            <template v-if="l.row.imbSku">SKU {{ l.row.imbSku }}</template><span v-else class="io-ds-nosku">no SKU yet</span><template
-                                                v-if="l.row.sku"> · barcode {{ l.row.sku }}</template>
-                                        </div>
-                                    </template>
-                                </el-table-column>
-                                <el-table-column label="Ordered" width="84" align="right"><template slot-scope="l">{{ l.row.quantity }}</template></el-table-column>
-                                <el-table-column label="Dispatched" width="94" align="right">
-                                    <template slot-scope="l"><span :class="Number(l.row.dispatchedQty) > 0 ? 'io-disp-done' : 'io-count'">{{ Number(l.row.dispatchedQty) || 0 }}</span></template>
-                                </el-table-column>
-                                <el-table-column label="Remaining" width="94" align="right">
-                                    <template slot-scope="l"><span :class="lineRemaining(l.row) > 0 ? 'io-disp-rem' : 'io-count'">{{ lineRemaining(l.row) }}</span></template>
-                                </el-table-column>
-                            </el-table>
-
-                            <div class="io-sub">History <span class="io-count">— {{ (orderDispatch.dispatchBatches || []).length || 'no' }} batch{{ (orderDispatch.dispatchBatches || []).length === 1 ? '' : 'es' }}<template
-                                v-if="(orderDispatch.dispatchBatches || []).length"> · expand one to see what went in it</template></span></div>
-                            <el-table v-if="(orderDispatch.dispatchBatches || []).length" :data="orderDispatch.dispatchBatches" size="mini" border :max-height="300">
-                                <!-- What was packed in this batch -->
-                                <el-table-column type="expand">
-                                    <template slot-scope="b">
-                                        <el-table :data="b.row.lines" size="mini" border class="io-batch-lines">
-                                            <el-table-column label="iMobile SKU" width="115" show-overflow-tooltip>
-                                                <template slot-scope="l">
-                                                    <b v-if="l.row.imbSku">{{ l.row.imbSku }}</b>
-                                                    <span v-else class="io-count">— not mapped</span>
-                                                </template>
-                                            </el-table-column>
-                                            <el-table-column label="Barcode" width="105" show-overflow-tooltip>
-                                                <template slot-scope="l">{{ l.row.sku || '—' }}</template>
-                                            </el-table-column>
-                                            <el-table-column label="Description" min-width="220" show-overflow-tooltip>
-                                                <template slot-scope="l">{{ l.row.description || '—' }}</template>
-                                            </el-table-column>
-                                            <el-table-column label="Qty" width="70" align="right">
-                                                <template slot-scope="l">{{ l.row.qty }}</template>
-                                            </el-table-column>
-                                        </el-table>
-                                        <!-- picked on the PDA but not on the order -->
-                                        <div v-if="(b.row.extras || []).length" class="io-batch-extras">
-                                            <b>Also picked, not on the order:</b>
-                                            <span v-for="(x, i) in b.row.extras" :key="i">{{ i ? ', ' : ' ' }}{{ x.qty }} × {{ x.sku || x.name || 'item' }}</span>
-                                        </div>
-                                    </template>
-                                </el-table-column>
-                                <el-table-column label="Batch" width="66" align="center">
-                                    <template slot-scope="b">#{{ b.row.batchNo }}</template>
-                                </el-table-column>
-                                <el-table-column label="Date" min-width="150">
-                                    <template slot-scope="b">{{ dateTime(b.row.at) }}</template>
-                                </el-table-column>
-                                <el-table-column label="By" min-width="100" show-overflow-tooltip>
-                                    <template slot-scope="b">{{ b.row.by || '—' }}</template>
-                                </el-table-column>
-                                <el-table-column label="How" width="74" align="center">
-                                    <template slot-scope="b">
-                                        <el-tag v-if="b.row.pick" size="mini" effect="plain" title="Picked on the PDA (Picking page)">Pick</el-tag>
-                                        <el-tag v-else size="mini" type="info" effect="plain" title="Recorded in Order Dispatch">Scan</el-tag>
-                                    </template>
-                                </el-table-column>
-                                <el-table-column label="Units" width="66" align="right">
-                                    <template slot-scope="b">{{ b.row.units }}</template>
-                                </el-table-column>
-                                <el-table-column label="Tracking #" min-width="120" show-overflow-tooltip>
-                                    <template slot-scope="b">{{ b.row.tracking || '—' }}</template>
-                                </el-table-column>
-                                <el-table-column label="Stock" width="92" align="center">
-                                    <template slot-scope="b">
-                                        <el-tag v-if="b.row.inventoryAdjustmentId" size="mini" type="success" effect="plain"
-                                            :title="'Zoho inventory adjustment ' + b.row.inventoryAdjustmentId">Deducted</el-tag>
-                                        <el-tag v-else-if="b.row.inventoryAdjustmentError" size="mini" type="danger" effect="plain"
-                                            :title="b.row.inventoryAdjustmentError">Failed</el-tag>
-                                        <span v-else class="io-count">—</span>
-                                    </template>
-                                </el-table-column>
-                                <el-table-column label="" width="112" align="center">
-                                    <template slot-scope="b">
-                                        <el-button size="mini" type="text" icon="el-icon-printer" @click="openBatchPackingList(b.row)">Packing List</el-button>
-                                    </template>
-                                </el-table-column>
-                            </el-table>
-                            <div v-else class="io-ds-empty">
-                                <i class="el-icon-box io-ds-empty-icon" />
-                                <div class="io-ds-empty-title">Nothing dispatched yet</div>
-                                <div class="io-ds-empty-sub">
-                                    Batches appear here once the warehouse picks this order on the PDA
-                                    or scans it in Order Dispatch.
-                                </div>
-                            </div>
+                            <!-- the Order Dispatch work screen itself, for this order (merged in 2026-12-31):
+                                 scan to a batch, recorded batches, packing lists, labels, close / reopen -->
+                            <inflow-order-dispatch embedded :order-id="String(detail._id)" :key="'od' + detail._id" @changed="onDispatchChanged" />
                         </template>
 
                         <!-- ── No record yet: create it from this order ── -->
@@ -529,7 +440,7 @@
                     <el-button v-if="canEmailInvoice" size="small" icon="el-icon-message" @click="openEmailInvoice(detail)">Email Invoice</el-button>
                     <el-button size="small" icon="el-icon-document" :loading="pdfBuilding" @click="openPdf(detail)">View Invoice</el-button>
                 </template>
-                <el-button size="small" @click="detailVisible = false">Close</el-button>
+                <el-button size="small" @click="closeDetail()">Close</el-button>
             </span>
         </el-dialog>
 
@@ -906,7 +817,6 @@
         </el-dialog>
 
         <!-- Edit a dashboard-made order: lines, quantities, prices, shipping -->
-        <edit-order-dialog :visible.sync="editOrderVisible" :order="detail" :fetch-sku="fetchSkuSuggestions" @saved="onOrderEdited" />
 
         <!-- Email an order's invoice to the customer, from its vendor's account -->
         <email-invoice-dialog :visible.sync="emailVisible" :order="emailOrder" @sent="onInvoiceEmailed" />
@@ -919,7 +829,7 @@
 </template>
 
 <script>
-import { getInflowOrders, getInflowOrder, deleteInflowOrder, updateInflowOrderRemark, createInflowOrder, getInflowNextOrderNumber, updateInflowCustomNumber, updateInflowPaymentTerms, updateInflowOrderDiscount, recordInflowPayment, deleteInflowPayment, getInflowFilters, getInflowOrderCredits, getInflowOrderDispatch, getInflowOrderPickSheet, resolveInflowSkuMap, createInflowDispatchUpload, updateInflowInvoiceNumber, updateInflowInvoiceDetails, updateInflowOrderPrices, getInflowCustomerPrices } from '@/api/inflow'
+import { markInflowOrderDispatched, getInflowOrders, getInflowOrder, deleteInflowOrder, updateInflowOrderRemark, createInflowOrder, getInflowNextOrderNumber, updateInflowCustomNumber, updateInflowPaymentTerms, updateInflowOrderDiscount, recordInflowPayment, deleteInflowPayment, getInflowFilters, getInflowOrderCredits, getInflowOrderDispatch, getInflowOrderPickSheet, resolveInflowSkuMap, createInflowDispatchUpload, updateInflowInvoiceNumber, updateInflowInvoiceDetails, updateInflowOrderPrices, getInflowCustomerPrices } from '@/api/inflow'
 import invoicePdfMixin from './invoicePdfMixin'
 import { inflowInvoiceNumberText } from '@/utils/inflowInvoicePdf'
 import NewCustomerDialog from './components/NewCustomerDialog'
@@ -927,6 +837,7 @@ import EmailInvoiceDialog from './components/EmailInvoiceDialog'
 import EditOrderDialog from './components/EditOrderDialog'
 import QtyStepper from './components/QtyStepper'
 import RemarkSection from './components/RemarkSection'
+import InflowOrderDispatch from './orderDispatch'
 import { buildPackingListPdf, packingListFileName } from '@/utils/dispatchPackingListPdf'
 import { buildPickSheetPdf, pickSheetFileName } from '@/utils/orderPickSheetPdf'
 import { editSummary, NEW_QTY, shipNum, shipBad, PAYMENT_TERM_DAYS, discNum, discBad, discText, lineTotal, commonRate, ratesMixed, setAllRates } from '@/utils/inflowOrderLines'
@@ -934,7 +845,7 @@ import { searchProducts } from '@/api/zoho/products/product'
 
 export default {
     name: 'InflowSalesOrders',
-    components: { NewCustomerDialog, EmailInvoiceDialog, EditOrderDialog, QtyStepper, RemarkSection },
+    components: { NewCustomerDialog, EmailInvoiceDialog, EditOrderDialog, QtyStepper, RemarkSection, InflowOrderDispatch },
     // no InFlow PDF → an invoice drawn from the order (./invoicePdfMixin)
     mixins: [invoicePdfMixin],
     data() {
@@ -960,7 +871,7 @@ export default {
             },
             detailVisible: false, detail: null, detailLoading: false, invRenaming: false, customNoSaving: false,
             // the detail's tab (order | dispatch) and its Edit order dialog
-            detailTab: 'order', editOrderVisible: false,
+            detailTab: 'order', markingDispatched: false,
             // Email Invoice (the order it is for)
             emailVisible: false, emailOrder: null,
             // Edit prices dialog (unpaid orders, 2026-12-18)
@@ -1070,9 +981,19 @@ export default {
         },
         // Prices can change while nothing is paid: no payment or credit
         // recorded, not a credit note (the backend checks the same)
+        // the order's lines are edited in the window itself
+        inlineEdit() {
+            const d = this.detail
+            return !!(d && this.canCreate && d.linesEditable && Array.isArray(d.lineItems) && d.status !== 'credit')
+        },
         canEditPrices() {
             const o = this.detail
             return !!o && o.status === 'unpaid' && !(o.payments || []).length && !(Number(o.totalAmount) < 0)
+        },
+        // the open order's dispatch record still has units to go, and is not closed
+        canMarkDispatched() {
+            const d = this.orderDispatch
+            return this.canCreate && !!d && d.dispatchStatus !== 'closed' && Number(d.orderedQty) > Number(d.dispatchedQty)
         },
         // some line of the open order has a discount
         detailDiscounted() {
@@ -1694,6 +1615,43 @@ export default {
         onDetailTab() {
             if (this.detailTab === 'dispatch' && !this.dispatchLoaded && !this.dispatchLoading) this.loadOrderDispatch()
         },
+        // Something was done in the Dispatch tab's work screen: the figures
+        // above it and the list follow (the work screen itself is left alone).
+        async onDispatchChanged() {
+            const o = this.detail
+            if (!o || !o._id) return
+            try {
+                const r = await getInflowOrderDispatch(o._id)
+                if (r && r.success !== false && this.detail && String(this.detail._id) === String(o._id) && r.dispatch) {
+                    this.orderDispatch = r.dispatch
+                    this.$set(this.detail, 'dispatchStatus', r.dispatch.dispatchStatus)
+                }
+            } catch (e) { /* the next open shows it */ }
+            this.load()
+        },
+        // The whole order out by hand: no picking, no stock deducted in Zoho.
+        markDispatched() {
+            const order = this.detail
+            const d = this.orderDispatch
+            if (!order || !d || this.markingDispatched) return
+            const left = Number(d.orderedQty) - Number(d.dispatchedQty)
+            this.$confirm(`Mark ${order.invoiceNumber} as dispatched? ${left} unit${left === 1 ? '' : 's'} will be recorded as dispatched and no stock is deducted in Zoho.`, 'Mark as dispatched', {
+                confirmButtonText: 'Mark as dispatched', cancelButtonText: 'Cancel', type: 'warning'
+            }).then(async () => {
+                this.markingDispatched = true
+                try {
+                    const r = await markInflowOrderDispatched(order._id)
+                    if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                    this.$message.success(`${order.invoiceNumber} marked as dispatched — ${r.units} unit${r.units === 1 ? '' : 's'}, no stock deducted`)
+                    this.openDetail(order, 'dispatch')
+                    this.load()
+                } catch (e) {
+                    if (!(e && (e.isAxiosError || typeof e === 'string'))) this.$message.error(this.msg(e, 'Failed to mark the order as dispatched'))
+                } finally {
+                    this.markingDispatched = false
+                }
+            }).catch(() => {})
+        },
         async loadOrderDispatch() {
             const o = this.detail
             if (!o || !o._id) return
@@ -1842,8 +1800,13 @@ export default {
             this.pdfOther = null
         },
         // ── Edit order (dashboard-made, no payment yet) ──
-        openEditOrder() {
-            if (this.detail && this.detail.linesEditable) this.editOrderVisible = true
+        // Closing with line changes not saved asks first.
+        closeDetail() {
+            const ed = this.$refs.orderEditor
+            if (!ed || !ed.dirty) { this.detailVisible = false; return }
+            this.$confirm('The changes to the lines are not saved.', 'Close the order?', {
+                type: 'warning', confirmButtonText: 'Close without saving', cancelButtonText: 'Keep editing'
+            }).then(() => { this.detailVisible = false }).catch(() => {})
         },
         onOrderEdited(r) {
             const o = this.detail
@@ -2614,6 +2577,17 @@ export default {
 </style>
 
 <style>
+/* The order window fits the screen: its title, tabs and buttons stay put
+   and the content between them scrolls (2026-12-31). */
+.io-detail-dlg { display: flex; flex-direction: column; max-height: calc(95vh - 40px); margin-bottom: 40px !important; }
+.io-detail-dlg .el-dialog__header, .io-detail-dlg .el-dialog__footer { flex: none; }
+.io-detail-dlg .el-dialog__header { padding: 16px 20px 6px; }
+.io-detail-dlg .el-dialog__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 20px 12px; }
+.io-detail-dlg .el-dialog__body > div > .el-tabs > .el-tabs__header,
+.io-detail-dlg .el-dialog__body > .el-tabs > .el-tabs__header { position: sticky; top: 0; z-index: 5; background: #fff; margin-bottom: 12px; }
+.io-detail-dlg .el-dialog__footer { padding: 10px 20px 14px; border-top: 1px solid #ebeef5; }
+.io-detail-dlg .io-rk-side .rk-head { margin-top: 0; }
+.io-detail-dlg .io-rk-side { max-width: 560px; }
 /* Zoho product suggestions for the create-dispatch SKU inputs — unscoped
    because Element UI teleports the dropdown outside the component root. */
 .io-sku-suggestions { min-width: 460px !important; width: auto !important; }

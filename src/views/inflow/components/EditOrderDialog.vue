@@ -4,14 +4,14 @@
          order's dispatch record follows. A quantity can't go under what is
          already dispatched, and a line with a dispatch can't be removed or
          become another item. -->
-    <el-dialog :title="'Edit order — ' + (order ? order.invoiceNumber : '')" :visible="visible" width="1120px" top="5vh"
-        append-to-body :close-on-click-modal="false" @open="reset" @update:visible="v => $emit('update:visible', v)">
+    <!-- Shown straight in the order window, in place of its Line items
+         table (user 2026-12-31) — no button, no window of its own. -->
+    <div class="eo-inline">
         <div v-if="order">
             <div class="eo-head">
-                <span class="eo-title">Lines</span>
+                <span class="eo-title">Line items</span>
                 <span class="eo-meta"><b>{{ liveRows.length }}</b> line{{ liveRows.length === 1 ? '' : 's' }} ·
                     <b>{{ units.toLocaleString() }}</b> unit{{ units === 1 ? '' : 's' }}</span>
-                <span v-if="hasDispatch" class="eo-meta">· the dispatch record is updated with the order</span>
             </div>
             <el-table ref="table" :data="rows" size="mini" border :max-height="430" class="eo-table" :row-class-name="rowClass">
                 <el-table-column type="index" width="40" align="center" />
@@ -97,7 +97,7 @@
             </div>
 
             <div class="eo-foot">
-                <div class="eo-foot-left" />
+                <div class="eo-foot-left"><slot name="beside-totals" /></div>
                 <div class="eo-totals">
                     <!-- one rate for every line; each line's own is in its Disc % box -->
                     <div class="eo-tot-row">
@@ -130,14 +130,14 @@
                 </div>
             </div>
         </div>
-        <span slot="footer">
+        <div v-if="order && (dirty || badRows)" class="eo-save">
             <span class="eo-note">{{ changeNote }}</span>
-            <el-button size="small" @click="$emit('update:visible', false)">Cancel</el-button>
+            <el-button size="small" :disabled="saving" @click="reset">Undo changes</el-button>
             <el-button size="small" type="primary" :loading="saving" :disabled="!canSave" @click="save">
                 Save order
             </el-button>
-        </span>
-    </el-dialog>
+        </div>
+    </div>
 </template>
 
 <script>
@@ -149,7 +149,6 @@ export default {
     name: 'InflowEditOrderDialog',
     components: { QtyStepper },
     props: {
-        visible: { type: Boolean, default: false },
         // the order as GET /inflow/salesorders/:id gives it (lines with lineKey + dispatchedQty)
         order: { type: Object, default: null },
         // Zoho product search for the SKU column: (query, callback)
@@ -162,8 +161,20 @@ export default {
     },
     watch: {
         // a line filled in gets an empty one under it, ready to type (user 2026-12-31)
-        needsLine(v) { if (v && this.visible) this.rows.push(this.blankRow()) }
+        needsLine(v) { if (v) this.rows.push(this.blankRow()) },
+        // another order, or this one loaded again after a save
+        order() { this.reset() }
     },
+    created() { this.reset() },
+    // The description boxes size themselves to their text, and measure it
+    // at the width they have at that moment — so they are measured again
+    // whenever the table gets its real width (first draw, tab shown again).
+    mounted() {
+        if (typeof ResizeObserver === 'undefined') return
+        this.widthWatch = new ResizeObserver(() => { this.fitBoxes(); setTimeout(() => this.fitBoxes(), 250) })
+        if (this.$refs.table && this.$refs.table.$el) this.widthWatch.observe(this.$refs.table.$el)
+    },
+    beforeDestroy() { if (this.widthWatch) this.widthWatch.disconnect() },
     computed: {
         needsLine() { return !this.rows.length || !rowBlank(this.rows[this.rows.length - 1]) },
         hasDispatch() { return !!(this.order && this.order.dispatchLinked) },
@@ -218,6 +229,12 @@ export default {
             this.shipping = shipText(o.shippingCost)
             this.includeTax = this.taxWas = Number(o.tax) !== 0 || !(Number(o.subtotal) + shipNum(o.shippingCost))
             this.saving = false
+            this.$nextTick(() => this.fitBoxes())
+        },
+        fitBoxes() {
+            const t = this.$refs.table
+            if (!t || !t.$el || !t.$el.offsetWidth) return
+            t.$el.querySelectorAll('.eo-desc').forEach(el => { const vm = el.__vue__; if (vm && vm.resizeTextarea) vm.resizeTextarea() })
         },
         blank: rowBlank, hasName: rowHasName, err: rowError, state: rowState, sub: rowSub, net: rowNet, price: rowPrice, discBad,
         // an empty line, at the rate last set for all lines
@@ -311,7 +328,6 @@ export default {
                 })
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 this.$emit('saved', r)
-                this.$emit('update:visible', false)
             } catch (e) {
                 // a refused save is reported by the request layer
                 if (!(e && (e.isAxiosError || typeof e === 'string'))) this.$message.error((e && e.message) || 'Failed to save the order')
@@ -324,6 +340,7 @@ export default {
 </script>
 
 <style lang="scss" scoped>
+.eo-save { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 10px; }
 .eo-head { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; }
 .eo-title { font-size: 13px; font-weight: 600; color: #303133; }
 .eo-meta { font-size: 12px; color: #909399; b { color: #606266; } }
@@ -360,7 +377,7 @@ export default {
 .eo-removed { margin-top: 8px; font-size: 12px; color: #e6a23c; i { margin-right: 4px; } }
 .eo-undo { margin-left: 8px; font-size: 12px; vertical-align: baseline; }
 .eo-foot { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-top: 12px; }
-.eo-foot-left { font-size: 13px; color: #606266; padding-top: 3px; }
+.eo-foot-left { flex: 1; min-width: 0; font-size: 13px; color: #606266; }
 .eo-hint { margin-top: 6px; font-size: 12px; color: #909399; }
 .eo-totals { display: flex; flex-direction: column; align-items: flex-end; }
 .eo-tot-row {
