@@ -132,16 +132,17 @@
                         </div>
                     </div>
 
-                    <el-descriptions :column="detail.discountPercent || canChangeDiscount ? 5 : 4" size="small" direction="vertical" :colon="false" class="cn-desc">
+                    <el-descriptions :column="detailDiscounted || canChangeDiscount ? 5 : 4" size="small" direction="vertical" :colon="false" class="cn-desc">
                         <el-descriptions-item label="Customer">{{ detail.customerName || '—' }}</el-descriptions-item>
                         <el-descriptions-item label="Company">{{ detail.vendor || '—' }}</el-descriptions-item>
                         <el-descriptions-item label="Date">{{ dateStr(detail) }}</el-descriptions-item>
                         <el-descriptions-item label="Made">{{ detail.madeHere ? 'In the dashboard' + (detail.createdBy ? ' by ' + detail.createdBy : '') : 'In InFlow' }}</el-descriptions-item>
                         <!-- the discount rate: its customer's when it was made, changeable while unused -->
-                        <el-descriptions-item v-if="detail.discountPercent || canChangeDiscount" label="Discount">
+                        <el-descriptions-item v-if="detailDiscounted || canChangeDiscount" label="Discount">
                             <span v-if="detail.discountPercent" class="cn-disc-val">{{ detail.discountPercent }}%</span>
+                            <span v-else-if="detailDiscounted" class="cn-disc-val">Per line</span>
                             <span v-else class="cn-count cn-disc-val">—</span>
-                            <el-link v-if="canChangeDiscount" type="primary" :underline="false" class="cn-disc-link" :disabled="discSaving" @click="editDiscount">{{ detail.discountPercent ? 'Change' : 'Set' }}</el-link>
+                            <el-link v-if="canChangeDiscount" type="primary" :underline="false" class="cn-disc-link" :disabled="discSaving" @click="editDiscount">{{ detailDiscounted ? 'Change' : 'Set' }}</el-link>
                         </el-descriptions-item>
                         <el-descriptions-item v-if="detail.approvedAt" label="Approved" :span="5">{{ (detail.approvedBy ? 'By ' + detail.approvedBy + ' · ' : '') + dateTime(detail.approvedAt) }}</el-descriptions-item>
                         <el-descriptions-item v-if="detail.emailedAt" label="Emailed" :span="5">
@@ -154,17 +155,22 @@
 
                     <div class="cn-sub">Items <span class="cn-count">({{ detail.lineItems.length }})</span></div>
                     <el-table :data="pagedLines" size="mini" border :row-class-name="lineClass">
-                        <el-table-column label="Item" min-width="300">
+                        <el-table-column label="SKU / Barcode" width="150">
+                            <template slot-scope="s">
+                                <div class="cn-li-code">{{ s.row.imbSku || s.row.sku || '—' }}</div>
+                                <div v-if="s.row.imbSku && s.row.sku && s.row.sku !== s.row.imbSku" class="cn-li-sku">{{ s.row.sku }}</div>
+                            </template>
+                        </el-table-column>
+                        <el-table-column label="Item" min-width="260">
                             <template slot-scope="s">
                                 <div class="cn-li-desc">{{ s.row.description || '—' }}
                                     <el-tag v-if="s.row.neverOrdered" size="mini" type="danger" effect="dark" class="cn-never-tag"><i class="el-icon-warning" /> Never Ordered</el-tag>
                                 </div>
-                                <div v-if="s.row.sku || s.row.imbSku" class="cn-li-sku">{{ [s.row.sku, s.row.imbSku && s.row.imbSku !== s.row.sku ? 'SKU ' + s.row.imbSku : ''].filter(Boolean).join(' · ') }}</div>
                             </template>
                         </el-table-column>
                         <el-table-column label="Qty" width="80" align="right"><template slot-scope="s">{{ s.row.quantity }}</template></el-table-column>
                         <el-table-column label="Unit price" width="110" align="right"><template slot-scope="s">{{ money(s.row.unitPrice) }}</template></el-table-column>
-                        <el-table-column v-if="detail.discountPercent" label="Discount" width="88" align="right"><template slot-scope="s">{{ s.row.discount ? s.row.discount + '%' : '—' }}</template></el-table-column>
+                        <el-table-column v-if="detailDiscounted" label="Discount" width="88" align="right"><template slot-scope="s">{{ s.row.discount ? s.row.discount + '%' : '—' }}</template></el-table-column>
                         <el-table-column label="Amount" width="120" align="right"><template slot-scope="s">{{ money(s.row.subTotal) }}</template></el-table-column>
                     </el-table>
                     <el-pagination v-if="detail.lineItems.length > liPageSize" small background layout="total, prev, pager, next"
@@ -224,7 +230,7 @@
 
         <new-credit-note-dialog :visible.sync="newVisible" :customers="filters.customers"
             :vendor-options="filters.vendorOptions" :default-vendor="filters.defaultVendor"
-            :customer-vendors="filters.customerVendors" :customer-discounts="filters.customerDiscounts" :preset-customer="query.customer" @created="onCreated" />
+            :customer-vendors="filters.customerVendors" :view-vendor="query.vendor" :customer-discounts="filters.customerDiscounts" :preset-customer="query.customer" @created="onCreated" />
     </div>
 </template>
 
@@ -274,6 +280,11 @@ export default {
         // the page itself and a later redraw beside it then fails.
         canManage() { return this.holdsPerm('inflow:order:payment') },
         // a dashboard-made credit note none of which is used yet
+        // some line of this credit note has a discount
+        detailDiscounted() {
+            const o = this.detail
+            return !!o && (Number(o.discountPercent) > 0 || (o.source === 'upload' && (o.lineItems || []).some(l => Number(l.discount) > 0)))
+        },
         canChangeDiscount() {
             const d = this.detail
             return !!d && this.canManage && !!d.madeHere && !(d.applications || []).length && !(Number(d.appliedAmount) > 0)
@@ -517,7 +528,7 @@ export default {
         editDiscount() {
             const note = this.detail
             if (!note || this.discSaving) return
-            this.$prompt('Discount for this credit note (%)', 'Discount', {
+            this.$prompt('Discount for every line of this credit note (%)', 'Discount', {
                 inputValue: discText(note.discountPercent), inputPlaceholder: '0',
                 inputValidator: v => !discBad(v) || 'A percentage from 0 to 100',
                 confirmButtonText: 'Save', cancelButtonText: 'Cancel'
@@ -663,7 +674,8 @@ export default {
 .cn-sub { font-weight: 600; font-size: 13px; color: #303133; margin: 14px 0 6px; }
 .cn-count { color: #909399; font-weight: normal; }
 .cn-empty { color: #909399; font-size: 12px; b { color: #606266; } }
-.cn-li-desc { color: #303133; line-height: 1.4; }
+.cn-li-desc { color: #303133; line-height: 1.4; white-space: pre-line; }
+.cn-li-code { color: #303133; font-family: Menlo, Consolas, monospace; font-size: 12px; line-height: 1.4; }
 .cn-li-sku { font-size: 12px; color: #909399; line-height: 1.3; margin-top: 1px; font-family: Menlo, Consolas, monospace; }
 .cn-li-pager { margin-top: 8px; text-align: right; }
 .cn-never-tag { margin-left: 6px; font-weight: 600; vertical-align: middle; i { margin-right: 3px; } }

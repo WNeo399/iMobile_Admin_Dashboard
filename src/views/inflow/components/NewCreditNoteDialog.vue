@@ -76,7 +76,7 @@
             </el-table-column>
             <el-table-column label="Description" min-width="330">
                 <template slot-scope="s">
-                    <el-input v-model="s.row.description" size="mini" placeholder="Item description" class="cn-desc"
+                    <el-input v-model="s.row.description" type="textarea" :autosize="{ minRows: 1, maxRows: 6 }" resize="none" placeholder="Item description" class="cn-desc"
                         :class="{ 'cn-bad': !blank(s.row) && !hasName(s.row) }" @input="queueCheck" />
                     <!-- While words are typed in the SKU box to find a product,
                          they are not an item yet: no error, no label. -->
@@ -106,8 +106,14 @@
                         @focus="$event.target.select()" @keyup.enter.native="onPriceEnter(s.$index)" />
                 </template>
             </el-table-column>
+            <el-table-column label="Disc %" width="76" align="right">
+                <template slot-scope="s">
+                    <el-input v-model="s.row.discount" size="mini" inputmode="decimal" placeholder="0" class="cn-num cn-linedisc"
+                        :class="{ 'cn-bad': discBad(s.row.discount) }" @focus="$event.target.select()" @input="discTouched = true" />
+                </template>
+            </el-table-column>
             <el-table-column label="Credit" width="104" align="right">
-                <template slot-scope="s"><span :class="{ 'cn-dim': blank(s.row) }">{{ money(sub(s.row)) }}</span></template>
+                <template slot-scope="s"><span :class="{ 'cn-dim': blank(s.row) }">{{ money(net(s.row)) }}</span></template>
             </el-table-column>
             <el-table-column width="42" align="center">
                 <template slot-scope="s">
@@ -129,8 +135,8 @@
                     <span>Discount</span>
                     <span class="cn-disc">
                         <span v-if="totals.discountAmount" class="cn-disc-amt">−{{ money(totals.discountAmount) }}</span>
-                        <el-input v-model="form.discountPercent" size="mini" class="cn-disc-input" :class="{ 'cn-disc-bad': discWrong }"
-                            placeholder="0" @focus="$event.target.select()" @input="discTouched = true">
+                        <el-input v-model="allRate" size="mini" class="cn-disc-input" :class="{ 'cn-disc-bad': discWrong }"
+                            :placeholder="mixed ? 'Mixed' : '0'" title="Sets this rate on every line" @focus="$event.target.select()" @input="discTouched = true">
                             <template slot="append">%</template>
                         </el-input>
                     </span>
@@ -154,7 +160,7 @@
 <script>
 import { getInflowNextCreditNumber, checkInflowCreditLines, createInflowCreditNote } from '@/api/inflow'
 import { searchProducts } from '@/api/zoho/products/product'
-import { editRow, rowBlank, rowHasName, rowError, rowSub, qtyBad, priceBad, lineNum, linesPayload, totalsOf, discNum, discBad, discText } from '@/utils/inflowOrderLines'
+import { editRow, rowBlank, rowHasName, rowError, rowSub, rowNet, commonRate, ratesMixed, setAllRates, qtyBad, priceBad, lineNum, linesPayload, totalsOf, discNum, discBad, discText } from '@/utils/inflowOrderLines'
 import QtyStepper from './QtyStepper'
 
 const norm = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase()
@@ -164,7 +170,7 @@ const text = (v) => String(v == null ? '' : v).trim()
 // check: the server's answer for this line; checkKey: the item it was given
 // for; pricedFor: the item whose price was last put in Unit Price (autoFrom
 // says); searching: words are being typed in the SKU box to find a product
-const newRow = () => Object.assign(editRow(), { check: null, checkKey: '', pricedFor: '', autoFrom: '', searching: false })
+const newRow = (discount) => Object.assign(editRow(), { check: null, checkKey: '', pricedFor: '', autoFrom: '', searching: false, discount: discount || '' })
 
 export default {
     name: 'InflowNewCreditNoteDialog',
@@ -175,6 +181,8 @@ export default {
         vendorOptions: { type: Array, default: () => [] },
         // the vendor marked Default on the Vendor page, and each customer's own
         defaultVendor: { type: String, default: '' },
+        // the company being viewed on the page: what a new credit note starts with
+        viewVendor: { type: String, default: '' },
         customerVendors: { type: Object, default: () => ({}) },
         // lower-case customer name → their discount rate (%)
         customerDiscounts: { type: Object, default: () => ({}) },
@@ -196,14 +204,20 @@ export default {
     },
     watch: {
         // a line filled in gets an empty one under it, ready to type (user 2026-12-31)
-        needsLine(v) { if (v && this.visible) this.rows.push(newRow()) }
+        needsLine(v) { if (v && this.visible) this.rows.push(newRow(this.form.discountPercent)) }
     },
     computed: {
         needsLine() { return !this.rows.length || !rowBlank(this.rows[this.rows.length - 1]) },
         liveRows() { return this.rows.filter(r => !rowBlank(r)) },
         units() { return this.liveRows.reduce((s, r) => s + lineNum(r.quantity), 0) },
-        totals() { return totalsOf(this.rows, this.form.includeTax, 0, this.form.discountPercent) },
-        discWrong() { return discBad(this.form.discountPercent) },
+        totals() { return totalsOf(this.rows, this.form.includeTax, 0) },
+        // the one box that sets a rate on every line (form.discountPercent = what a new line starts with)
+        allRate: {
+            get() { return commonRate(this.rows) },
+            set(v) { this.form.discountPercent = v; setAllRates(this.rows, v) }
+        },
+        mixed() { return ratesMixed(this.rows) },
+        discWrong() { return this.rows.some(r => !rowBlank(r) && discBad(r.discount)) },
         badRows() { return this.rows.filter(r => rowError(r)).length },
         vendorNote() {
             if (this.vendorTouched || !this.form.vendor) return ''
@@ -244,13 +258,14 @@ export default {
             clearTimeout(this.checkTimer)
             this.nextNumber = ''
             getInflowNextCreditNumber().then(r => { if (r && r.success) this.nextNumber = r.number || '' }).catch(() => {})
+            this.form.vendor = this.startVendor()
             const preset = String(this.presetCustomer || '').trim()
             if (preset && this.customers.includes(preset)) {
                 this.form.customerName = preset
                 this.onCustomer()
             }
         },
-        blank: rowBlank, hasName: rowHasName, sub: rowSub, qtyBad, priceBad,
+        blank: rowBlank, hasName: rowHasName, sub: rowSub, net: rowNet, discBad, qtyBad, priceBad,
         // a credit note line has no barcode: it is named by a SKU or a description
         err(r) { return !rowBlank(r) && !rowHasName(r) ? 'Needs a description or a SKU' : rowError(r) },
         money(v) {
@@ -277,18 +292,22 @@ export default {
             // the customer's own discount rate, unless one was typed
             if (!this.discTouched) {
                 this.form.discountPercent = discText((this.customerDiscounts || {})[String(this.form.customerName || '').trim().toLowerCase()])
+                setAllRates(this.rows, this.form.discountPercent)
             }
             // …the prices too: one that was filled in is this customer's again
             this.rows.forEach(r => { r.check = null; r.checkKey = ''; r.pricedFor = '' })
-            // the supplier: the customer's own (InFlow → Customer); else who
-            // supplied them last (told by the check); else the default vendor
+            // the company (user 2026-12-31): the one being viewed; a customer with
+            // a company of their own (InFlow → Customer) switches to it. On
+            // "All companies": who supplied them last (told by the check), else
+            // the one marked Default.
             if (!this.vendorTouched) {
                 const own = (this.customerVendors || {})[String(this.form.customerName || '').toLowerCase()]
-                this.form.vendor = own || ''
+                this.form.vendor = own || this.startVendor()
                 this.vendorFrom = own ? "the customer's company" : ''
             }
             this.runCheck()
         },
+        startVendor() { return this.viewVendor && this.vendorOptions.includes(this.viewVendor) ? this.viewVendor : '' },
         queueCheck() {
             clearTimeout(this.checkTimer)
             this.checkTimer = setTimeout(() => this.runCheck(), 350)
@@ -413,18 +432,18 @@ export default {
             this.runCheck()
         },
         add(focus) {
-            this.rows.push(newRow())
+            this.rows.push(newRow(this.form.discountPercent))
             if (focus) {
                 this.$nextTick(() => {
                     const t = this.$refs.table
-                    const inputs = t && t.$el ? t.$el.querySelectorAll('.cn-desc input') : []
+                    const inputs = t && t.$el ? t.$el.querySelectorAll('.cn-desc textarea') : []
                     if (inputs.length) inputs[inputs.length - 1].focus()
                 })
             }
         },
         remove(index) {
             this.rows.splice(index, 1)
-            if (!this.rows.length) this.rows.push(newRow())
+            if (!this.rows.length) this.rows.push(newRow(this.form.discountPercent))
         },
         onPriceEnter(i) {
             if (i === this.rows.length - 1) this.add(true)
@@ -432,7 +451,7 @@ export default {
                 // the empty line under it starts at its description; else the next price
                 this.$nextTick(() => {
                     const t = this.$refs.table
-                    const sel = rowBlank(this.rows[i + 1]) ? '.cn-desc input' : '.cn-price input'
+                    const sel = rowBlank(this.rows[i + 1]) ? '.cn-desc textarea' : '.cn-price input'
                     const el = t && t.$el ? t.$el.querySelectorAll(sel)[i + 1] : null
                     if (el) el.focus()
                 })
@@ -451,7 +470,7 @@ export default {
                     includeTax: !!f.includeTax,
                     // sent always ('' typed = none): the box already holds the customer's
                     discountPercent: discNum(f.discountPercent),
-                    lineItems: linesPayload(this.rows).map(l => ({ imbSku: l.imbSku, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice }))
+                    lineItems: linesPayload(this.rows).map(l => ({ imbSku: l.imbSku, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, discount: l.discount }))
                 })
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 this.$emit('created', r)
@@ -520,6 +539,7 @@ export default {
 }
 .cn-disc { display: inline-flex; align-items: center; }
 .cn-disc-amt { color: #F56C6C; margin-right: 10px; }
+.cn-desc ::v-deep .el-textarea__inner { padding: 4px 8px; font-size: 12px; line-height: 18px; min-height: 28px !important; font-family: inherit; }
 .cn-disc-input { width: 92px; }
 .cn-disc-input ::v-deep .el-input__inner { text-align: right; }
 .cn-disc-input ::v-deep .el-input-group__append { padding: 0 8px; }

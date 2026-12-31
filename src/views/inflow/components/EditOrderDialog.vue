@@ -43,7 +43,7 @@
                 </el-table-column>
                 <el-table-column label="Description" min-width="230">
                     <template slot-scope="s">
-                        <el-input v-model="s.row.description" size="mini" placeholder="Item description" class="eo-desc"
+                        <el-input v-model="s.row.description" type="textarea" :autosize="{ minRows: 1, maxRows: 6 }" resize="none" placeholder="Item description" class="eo-desc"
                             :class="{ 'eo-bad': !blank(s.row) && !hasName(s.row) }" />
                         <div v-if="err(s.row)" class="eo-err">{{ err(s.row) }}</div>
                     </template>
@@ -68,8 +68,14 @@
                         <div v-if="state(s.row) === 'changed' && price(s.row) !== s.row.from.unitPrice" class="eo-was">was {{ money(s.row.from.unitPrice) }}</div>
                     </template>
                 </el-table-column>
+                <el-table-column label="Disc %" width="76" align="right">
+                    <template slot-scope="s">
+                        <el-input v-model="s.row.discount" size="mini" inputmode="decimal" placeholder="0" class="eo-num eo-linedisc"
+                            :class="{ 'eo-bad': discBad(s.row.discount) }" @focus="$event.target.select()" />
+                    </template>
+                </el-table-column>
                 <el-table-column label="Sub total" width="104" align="right">
-                    <template slot-scope="s"><span :class="{ 'eo-dim': blank(s.row) }">{{ money(sub(s.row)) }}</span></template>
+                    <template slot-scope="s"><span :class="{ 'eo-dim': blank(s.row) }">{{ money(net(s.row)) }}</span></template>
                 </el-table-column>
                 <el-table-column width="42" align="center">
                     <template slot-scope="s">
@@ -93,13 +99,13 @@
             <div class="eo-foot">
                 <div class="eo-foot-left" />
                 <div class="eo-totals">
-                    <!-- the order's discount rate: every line less this much (2026-12-31) -->
+                    <!-- one rate for every line; each line's own is in its Disc % box -->
                     <div class="eo-tot-row">
                         <span>Discount</span>
                         <span class="eo-ship">
                             <span v-if="totals.discountAmount" class="eo-disc-amt">−{{ money(totals.discountAmount) }}</span>
-                            <el-input v-model="discount" size="mini" class="eo-disc-input" :class="{ 'eo-ship-bad': discWrong }"
-                                placeholder="0" @focus="$event.target.select()">
+                            <el-input v-model="allRate" size="mini" class="eo-disc-input" :class="{ 'eo-ship-bad': discWrong }"
+                                :placeholder="mixed ? 'Mixed' : '0'" title="Sets this rate on every line" @focus="$event.target.select()">
                                 <template slot="append">%</template>
                             </el-input>
                         </span>
@@ -136,7 +142,7 @@
 
 <script>
 import { updateInflowOrderLines, getInflowCustomerPrices } from '@/api/inflow'
-import { editRow, rowBlank, rowHasName, rowError, rowState, rowSub, rowPrice, qtyBad, priceBad, lineNum, round2, linesPayload, totalsOf, shipNum, shipBad, shipText, discNum, discBad, discText } from '@/utils/inflowOrderLines'
+import { editRow, rowBlank, rowHasName, rowError, rowState, rowSub, rowNet, commonRate, ratesMixed, setAllRates, rowPrice, qtyBad, priceBad, lineNum, round2, linesPayload, totalsOf, shipNum, shipBad, shipText, discNum, discBad, discText } from '@/utils/inflowOrderLines'
 import QtyStepper from './QtyStepper'
 
 export default {
@@ -156,16 +162,22 @@ export default {
     },
     watch: {
         // a line filled in gets an empty one under it, ready to type (user 2026-12-31)
-        needsLine(v) { if (v && this.visible) this.rows.push(editRow()) }
+        needsLine(v) { if (v && this.visible) this.rows.push(this.blankRow()) }
     },
     computed: {
         needsLine() { return !this.rows.length || !rowBlank(this.rows[this.rows.length - 1]) },
         hasDispatch() { return !!(this.order && this.order.dispatchLinked) },
         liveRows() { return this.rows.filter(r => !rowBlank(r)) },
         units() { return this.liveRows.reduce((s, r) => s + lineNum(r.quantity), 0) },
-        totals() { return totalsOf(this.rows, this.includeTax, this.shipping, this.discount) },
-        discWrong() { return discBad(this.discount) },
-        discChanged() { return this.totals.discountPercent !== discNum((this.order || {}).discountPercent) },
+        totals() { return totalsOf(this.rows, this.includeTax, this.shipping) },
+        // the one box that sets a rate on every line
+        allRate: {
+            get() { return commonRate(this.rows) },
+            set(v) { this.discount = v; setAllRates(this.rows, v) }
+        },
+        mixed() { return ratesMixed(this.rows) },
+        discWrong() { return this.rows.some(r => !rowBlank(r) && discBad(r.discount)) },
+        discChanged() { return this.rows.some(r => !rowBlank(r) && r.from && discNum(r.discount) !== (r.from.discount || 0)) },
         was() {
             const o = this.order || {}
             return { subtotal: round2(o.subtotal || 0), shippingCost: shipNum(o.shippingCost), tax: round2(o.tax || 0), totalAmount: round2(o.totalAmount || 0) }
@@ -198,15 +210,18 @@ export default {
         reset() {
             const o = this.order || {}
             // the order's lines, and an empty one under them ready to type
-            this.rows = (o.lineItems || []).map(li => editRow(li)).concat([editRow()])
+            // a new line starts with the rate the order's lines share
+            this.discount = discText(o.discountPercent)
+            this.rows = (o.lineItems || []).map(li => editRow(li)).concat([this.blankRow()])
             this.removed = []
             // GST as the order has it; nothing priced yet → on, like New Order
             this.shipping = shipText(o.shippingCost)
-            this.discount = discText(o.discountPercent)
             this.includeTax = this.taxWas = Number(o.tax) !== 0 || !(Number(o.subtotal) + shipNum(o.shippingCost))
             this.saving = false
         },
-        blank: rowBlank, hasName: rowHasName, err: rowError, state: rowState, sub: rowSub, price: rowPrice,
+        blank: rowBlank, hasName: rowHasName, err: rowError, state: rowState, sub: rowSub, net: rowNet, price: rowPrice, discBad,
+        // an empty line, at the rate last set for all lines
+        blankRow() { return Object.assign(editRow(), { discount: this.discount || '' }) },
         qtyBad, priceBad, num: lineNum,
         money(v) {
             const n = Number(v)
@@ -221,11 +236,11 @@ export default {
         },
         isListPrice(r) { return r.autoPrice != null && String(r.unitPrice).trim() === r.autoPrice },
         add(focus) {
-            this.rows.push(editRow())
+            this.rows.push(this.blankRow())
             if (focus) {
                 this.$nextTick(() => {
                     const t = this.$refs.table
-                    const inputs = t && t.$el ? t.$el.querySelectorAll('.eo-desc input') : []
+                    const inputs = t && t.$el ? t.$el.querySelectorAll('.eo-desc textarea') : []
                     if (inputs.length) inputs[inputs.length - 1].focus()
                 })
             }
@@ -235,7 +250,7 @@ export default {
             if (!r || r.dispatched > 0) return
             this.rows.splice(index, 1)
             if (r.from) this.removed.push(r)
-            if (!this.rows.length) this.rows.push(editRow())
+            if (!this.rows.length) this.rows.push(this.blankRow())
         },
         undoRemove() {
             // back as they were on the order, at the end of the list
@@ -257,7 +272,7 @@ export default {
                 // the empty line under it: start at its description
                 this.$nextTick(() => {
                     const t = this.$refs.table
-                    const el = t && t.$el ? t.$el.querySelectorAll('.eo-desc input')[i + 1] : null
+                    const el = t && t.$el ? t.$el.querySelectorAll('.eo-desc textarea')[i + 1] : null
                     if (el) el.focus()
                 })
             } else this.focusPrice(i + 1)
@@ -354,6 +369,7 @@ export default {
 }
 .eo-ship { display: inline-flex; align-items: center; }
 .eo-ship-input { width: 124px; }
+.eo-desc ::v-deep .el-textarea__inner { padding: 4px 8px; font-size: 12px; line-height: 18px; min-height: 28px !important; font-family: inherit; }
 .eo-disc-input { width: 92px; }
 .eo-disc-input ::v-deep .el-input__inner { text-align: right; }
 .eo-disc-input ::v-deep .el-input__inner:focus { border-color: #409EFF; }

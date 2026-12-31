@@ -187,7 +187,7 @@
                         </div>
                     </div>
 
-                    <el-descriptions :column="(detail.status === 'credit' ? 4 : 5) + (detail.discountPercent || canChangeDiscount ? 1 : 0)" size="small" direction="vertical" :colon="false" class="io-desc">
+                    <el-descriptions :column="(detail.status === 'credit' ? 4 : 5) + (detailDiscounted || canChangeDiscount ? 1 : 0)" size="small" direction="vertical" :colon="false" class="io-desc">
                         <el-descriptions-item label="Customer">{{ detail.customerName || '—' }}</el-descriptions-item>
                         <el-descriptions-item label="Company">{{ detail.vendor || '—' }}</el-descriptions-item>
                         <el-descriptions-item label="Invoice date">{{ dateStr(detail) }}</el-descriptions-item>
@@ -210,10 +210,11 @@
                             </el-dropdown>
                         </el-descriptions-item>
                         <!-- the order's discount rate: its customer's when it was made, changeable while unpaid -->
-                        <el-descriptions-item v-if="detail.discountPercent || canChangeDiscount" label="Discount">
+                        <el-descriptions-item v-if="detailDiscounted || canChangeDiscount" label="Discount">
                             <span v-if="detail.discountPercent" class="io-cust-val io-terms-val">{{ detail.discountPercent }}%</span>
+                            <span v-else-if="detailDiscounted" class="io-cust-val io-terms-val">Per line</span>
                             <span v-else class="io-count io-terms-val">—</span>
-                            <el-link v-if="canChangeDiscount" type="primary" :underline="false" class="io-disp-more" :disabled="discSaving" @click="editDiscount">{{ detail.discountPercent ? 'Change' : 'Set' }}</el-link>
+                            <el-link v-if="canChangeDiscount" type="primary" :underline="false" class="io-disp-more" :disabled="discSaving" @click="editDiscount">{{ detailDiscounted ? 'Change' : 'Set' }}</el-link>
                         </el-descriptions-item>
                         <el-descriptions-item v-if="detailEmails.length" label="Emailed" :span="6">
                             <div v-for="(l, i) in detailEmails" :key="i" class="io-mail-row">
@@ -239,10 +240,16 @@
                         </el-tooltip>
                     </div>
                     <el-table :data="pagedLineItems" size="mini" border>
-                        <el-table-column label="Item" min-width="260">
+                        <!-- our SKU, and the barcode under it when it is another number (2026-12-31) -->
+                        <el-table-column label="SKU / Barcode" width="126">
+                            <template slot-scope="s">
+                                <div class="io-li-code">{{ s.row.imbSku || s.row.sku || '—' }}</div>
+                                <div v-if="s.row.imbSku && s.row.sku && s.row.sku !== s.row.imbSku" class="io-li-sku io-li-bc">{{ s.row.sku }}</div>
+                            </template>
+                        </el-table-column>
+                        <el-table-column label="Item" min-width="170">
                             <template slot-scope="s">
                                 <div class="io-li-desc">{{ s.row.description }}</div>
-                                <div v-if="s.row.sku" class="io-li-sku">SKU: {{ s.row.sku }}</div>
                             </template>
                         </el-table-column>
                         <!-- Qty and dispatched share a column: "3 / 5" is
@@ -265,13 +272,13 @@
                                 </span>
                             </template>
                         </el-table-column>
-                        <el-table-column label="Unit price" width="110" align="right">
+                        <el-table-column label="Unit price" width="94" align="right">
                             <template slot-scope="s">
                                 <template>{{ money(s.row.unitPrice) }}</template>
                             </template>
                         </el-table-column>
-                        <el-table-column v-if="detail.discountPercent" label="Discount" width="88" align="right"><template slot-scope="s">{{ s.row.discount ? s.row.discount + '%' : '—' }}</template></el-table-column>
-                        <el-table-column label="Subtotal" width="120" align="right"><template slot-scope="s">{{ money(s.row.subTotal) }}</template></el-table-column>
+                        <el-table-column v-if="detailDiscounted" label="Discount" width="78" align="right"><template slot-scope="s">{{ s.row.discount ? s.row.discount + '%' : '—' }}</template></el-table-column>
+                        <el-table-column label="Subtotal" width="100" align="right"><template slot-scope="s">{{ money(s.row.subTotal) }}</template></el-table-column>
                     </el-table>
                     <el-pagination v-if="detail.lineItems && detail.lineItems.length > liPageSize"
                         small background layout="total, prev, pager, next"
@@ -288,8 +295,25 @@
                     <!-- the remark: the dashboard's own note, edited in place (2026-12-31) -->
                     <remark-section v-if="detail.lineItems" :key="'rk' + detail._id" :value="detail.remark || ''" :can-edit="canCreate" :save="saveOrderRemark" />
 
-                    <template>
-                    <div class="io-sub">Payments <span v-if="detail.payments && detail.payments.length" class="io-count">({{ detail.payments.length }})</span>
+
+                    <!-- what was changed on the order after it was made -->
+                    <template v-if="detailEdits.length">
+                        <div class="io-sub">Changes <span class="io-count">({{ detail.lineEdits.length }})</span></div>
+                        <div v-for="(e, i) in detailEdits" :key="'e' + i" class="io-edit-row">
+                            <i class="el-icon-edit-outline" /> {{ dateTime(e.at) }}<span v-if="e.by" class="io-count"> · {{ e.by }}</span>
+                            — {{ editSummary(e) }}<span v-if="e.totalAmount && e.totalAmount.from !== e.totalAmount.to" class="io-count">
+                                · total {{ money(e.totalAmount.from) }} → {{ money(e.totalAmount.to) }}</span>
+                        </div>
+                        <div v-if="detail.lineEdits.length > detailEdits.length" class="io-count io-edit-more">
+                            and {{ detail.lineEdits.length - detailEdits.length }} earlier
+                        </div>
+                    </template>
+                </el-tab-pane>
+
+                <!-- Payments: the order's payment history, in its own tab (user 2026-12-31).
+                     The count goes in the label text (a label slot is drawn once). -->
+                <el-tab-pane name="payments" :label="detail.payments && detail.payments.length ? 'Payments · ' + detail.payments.length : 'Payments'">
+                    <div class="io-sub io-pay-head">Payments <span v-if="detail.payments && detail.payments.length" class="io-count">({{ detail.payments.length }})</span>
                         <!-- the same two actions as the list's ··· menu -->
                         <template v-if="canRecordPayment && detail.status !== 'credit' && detail.balance > 0">
                             <el-button type="text" size="mini" icon="el-icon-money"
@@ -317,20 +341,6 @@
                         </el-table-column>
                     </el-table>
                     <div v-else class="io-empty">No payments recorded.</div>
-                    </template>
-
-                    <!-- what was changed on the order after it was made -->
-                    <template v-if="detailEdits.length">
-                        <div class="io-sub">Changes <span class="io-count">({{ detail.lineEdits.length }})</span></div>
-                        <div v-for="(e, i) in detailEdits" :key="'e' + i" class="io-edit-row">
-                            <i class="el-icon-edit-outline" /> {{ dateTime(e.at) }}<span v-if="e.by" class="io-count"> · {{ e.by }}</span>
-                            — {{ editSummary(e) }}<span v-if="e.totalAmount && e.totalAmount.from !== e.totalAmount.to" class="io-count">
-                                · total {{ money(e.totalAmount.from) }} → {{ money(e.totalAmount.to) }}</span>
-                        </div>
-                        <div v-if="detail.lineEdits.length > detailEdits.length" class="io-count io-edit-more">
-                            and {{ detail.lineEdits.length - detailEdits.length }} earlier
-                        </div>
-                    </template>
                 </el-tab-pane>
 
                 <!-- Dispatch: status, what is left per line, and every batch
@@ -808,7 +818,7 @@
                     </el-table-column>
                     <el-table-column label="Description" min-width="230">
                         <template slot-scope="s">
-                            <el-input v-model="s.row.description" size="mini" placeholder="Item description" class="io-up-desc"
+                            <el-input v-model="s.row.description" type="textarea" :autosize="{ minRows: 1, maxRows: 6 }" resize="none" placeholder="Item description" class="io-up-desc"
                                 :class="{ 'io-up-bad': lineBad(s.row) && !lineHasName(s.row) }" />
                         </template>
                     </el-table-column>
@@ -827,9 +837,16 @@
                                 @input="s.row.fileSubTotal = null" @keyup.enter.native="onLinePriceEnter(s.$index)" />
                         </template>
                     </el-table-column>
+                    <!-- the line's own discount; the box in the totals sets every line at once -->
+                    <el-table-column label="Disc %" width="76" align="right">
+                        <template slot-scope="s">
+                            <el-input v-model="s.row.discount" size="mini" inputmode="decimal" placeholder="0" class="io-up-num io-up-linedisc"
+                                :class="{ 'io-up-bad': lineDiscBad(s.row) }" @focus="$event.target.select()" />
+                        </template>
+                    </el-table-column>
                     <el-table-column label="Sub total" width="100" align="right">
                         <template slot-scope="s">
-                            <span :class="{ 'io-dim': lineBlank(s.row) }">{{ money(lineSub(s.row)) }}</span>
+                            <span :class="{ 'io-dim': lineBlank(s.row) }">{{ money(lineNet(s.row)) }}</span>
                         </template>
                     </el-table-column>
                     <el-table-column width="40" align="center">
@@ -859,13 +876,13 @@
                 </div>
                 <!-- Invoice-style totals column. -->
                 <div class="io-up-totals">
-                    <!-- the discount rate: the customer's own, changeable for this order (2026-12-31) -->
+                    <!-- one rate for every line (the customer's own to start with); each line's own is in its Disc % box -->
                     <div class="io-up-tot-row">
                         <span>Discount</span>
                         <span class="io-disc">
                             <span v-if="createOrderDiscountAmount" class="io-disc-amt">−{{ money(createOrderDiscountAmount) }}</span>
-                            <el-input v-model="createOrderForm.discountPercent" size="mini" class="io-disc-input" :class="{ 'io-price-bad': createOrderDiscBad }"
-                                placeholder="0" @focus="$event.target.select()">
+                            <el-input v-model="createOrderAllRate" size="mini" class="io-disc-input" :class="{ 'io-price-bad': createOrderDiscBad }"
+                                :placeholder="createOrderRatesMixed ? 'Mixed' : '0'" title="Sets this rate on every line" @focus="$event.target.select()">
                                 <template slot="append">%</template>
                             </el-input>
                         </span>
@@ -917,7 +934,7 @@ import QtyStepper from './components/QtyStepper'
 import RemarkSection from './components/RemarkSection'
 import { buildPackingListPdf, packingListFileName } from '@/utils/dispatchPackingListPdf'
 import { buildPickSheetPdf, pickSheetFileName } from '@/utils/orderPickSheetPdf'
-import { editSummary, NEW_QTY, shipNum, shipBad, PAYMENT_TERM_DAYS, discNum, discBad, discText, lineTotal } from '@/utils/inflowOrderLines'
+import { editSummary, NEW_QTY, shipNum, shipBad, PAYMENT_TERM_DAYS, discNum, discBad, discText, lineTotal, commonRate, ratesMixed, setAllRates } from '@/utils/inflowOrderLines'
 import { searchProducts } from '@/api/zoho/products/product'
 
 export default {
@@ -1062,6 +1079,11 @@ export default {
             const o = this.detail
             return !!o && o.status === 'unpaid' && !(o.payments || []).length && !(Number(o.totalAmount) < 0)
         },
+        // some line of the open order has a discount
+        detailDiscounted() {
+            const o = this.detail
+            return !!o && (Number(o.discountPercent) > 0 || (o.source === 'upload' && (o.lineItems || []).some(l => Number(l.discount) > 0)))
+        },
         // a dashboard-made order with no payment: its discount rate can change
         canChangeDiscount() {
             const o = this.detail
@@ -1118,13 +1140,20 @@ export default {
         createOrderGross() {
             return this.round2(this.createOrderValidRows.reduce((s, r) => s + this.lineSub(r), 0))
         },
-        createOrderDiscount() { return discNum(this.createOrderForm.discountPercent) },
-        createOrderDiscBad() { return discBad(this.createOrderForm.discountPercent) },
-        // …and after it: each line less the rate, as the server counts them
+        // The one box that sets a rate on every line. It shows the rate the
+        // lines share; createOrderForm.discountPercent is what a new line starts with.
+        createOrderAllRate: {
+            get() { return commonRate(this.createOrderRateRows) },
+            set(v) { this.createOrderForm.discountPercent = v; setAllRates(this.createOrderRows, v) }
+        },
+        // the filled lines stand in for commonRate's own "blank" test (these rows have no key)
+        createOrderRateRows() { return this.createOrderRows.map(r => ({ key: this.lineBlank(r) ? '' : 'x', discount: r.discount })) },
+        createOrderRatesMixed() { return ratesMixed(this.createOrderRateRows) },
+        createOrderDiscount() { return this.createOrderRatesMixed ? 0 : discNum(this.createOrderAllRate) },
+        createOrderDiscBad() { return this.createOrderRows.some(r => this.lineDiscBad(r)) },
+        // …and after it: each line less its own rate, as the server counts them
         createOrderSubtotal() {
-            const d = this.createOrderDiscount
-            if (!d) return this.createOrderGross
-            return this.round2(this.createOrderValidRows.reduce((s, r) => s + lineTotal(this.lineNum(r.quantity), this.round2(this.lineNum(r.unitPrice)), d), 0))
+            return this.round2(this.createOrderValidRows.reduce((s, r) => s + this.lineNet(r), 0))
         },
         createOrderDiscountAmount() { return this.round2(this.createOrderGross - this.createOrderSubtotal) },
         // the shipping cost, ex GST (an empty box = none)
@@ -1149,7 +1178,7 @@ export default {
             const cur = String(f.vendor || '').trim()
             if (!cur || cur !== this.createOrderAutoVendor) return ''
             const key = String(f.customerName || '').trim().toLowerCase()
-            return key && (this.filters.customerVendors || {})[key] === cur ? 'this customer\'s default' : 'default company'
+            return key && (this.filters.customerVendors || {})[key] === cur ? 'this customer\'s default' : ''
         },
         // Why the payment terms are filled in, while they are still the form's choice.
         orderTermsNote() {
@@ -1265,7 +1294,7 @@ export default {
         async openDetail(row, tab) {
             this.detailVisible = true
             this.detail = row
-            this.detailTab = tab === 'dispatch' && row.status !== 'credit' ? 'dispatch' : 'order'
+            this.detailTab = tab === 'payments' ? 'payments' : tab === 'dispatch' && row.status !== 'credit' ? 'dispatch' : 'order'
             this.liPage = 1
             this.orderDispatch = null
             this.dispatchLoaded = false
@@ -1916,15 +1945,16 @@ export default {
                 this.createOrderAutoNo = r.number
             } catch (e) { /* the box shows no number: the order is still numbered when saved */ }
         },
-        // The supplier New Order starts with: the customer's default vendor
-        // (InFlow → Customer), else the vendor marked Default on InFlow →
-        // Vendor. A supplier picked by hand is left alone.
+        // The company New Order starts with (user 2026-12-31): the one being
+        // viewed in the page heading; a customer with a company of their own
+        // (InFlow → Customer) switches to it. On "All companies" it is the one
+        // marked Default. A company picked by hand is left alone.
         applyDefaultVendor() {
             const f = this.createOrderForm
             const cur = String(f.vendor || '').trim()
             if (cur && cur !== this.createOrderAutoVendor) return
             const key = String(f.customerName || '').trim().toLowerCase()
-            const v = (key && (this.filters.customerVendors || {})[key]) || this.filters.defaultVendor || ''
+            const v = (key && (this.filters.customerVendors || {})[key]) || this.query.vendor || this.filters.defaultVendor || ''
             f.vendor = v
             this.createOrderAutoVendor = v
         },
@@ -1947,6 +1977,9 @@ export default {
             if (String(f.discountPercent || '') !== this.createOrderAutoDiscount) return
             const key = String(f.customerName || '').trim().toLowerCase()
             const d = discText(key && (this.filters.customerDiscounts || {})[key])
+            // lines still at the rate filled in before follow; one typed by hand stays
+            const was = this.createOrderAutoDiscount
+            this.createOrderRows.forEach(r => { if (String(r.discount || '') === was) r.discount = d })
             f.discountPercent = d
             this.createOrderAutoDiscount = d
         },
@@ -1954,7 +1987,7 @@ export default {
         editDiscount() {
             const order = this.detail
             if (!order || this.discSaving) return
-            this.$prompt('Discount for this order (%)', 'Discount', {
+            this.$prompt('Discount for every line of this order (%)', 'Discount', {
                 inputValue: discText(order.discountPercent), inputPlaceholder: '0',
                 inputValidator: v => !discBad(v) || 'A percentage from 0 to 100',
                 confirmButtonText: 'Save', cancelButtonText: 'Cancel'
@@ -2002,6 +2035,8 @@ export default {
                 quantity: v.quantity == null ? NEW_QTY : v.quantity,
                 unitPrice: v.unitPrice == null ? '' : v.unitPrice,
                 fileSubTotal: v.fileSubTotal == null ? null : v.fileSubTotal,
+                // its own discount rate, as typed: starts at the rate set for all lines
+                discount: v.discount == null ? String((this.createOrderForm || {}).discountPercent || '') : v.discount,
                 // The price-list price put in Unit Price, while it is untouched
                 autoPrice: null, autoPriceList: ''
             }
@@ -2116,6 +2151,12 @@ export default {
                 !String(r.unitPrice == null ? '' : r.unitPrice).trim()
         },
         lineBad(r) { return !this.lineBlank(r) && !(this.lineHasName(r) && this.lineNum(r.quantity) > 0) },
+        lineDiscBad(r) { return !this.lineBlank(r) && discBad(r.discount) },
+        // a line after its own discount (lineSub = before it)
+        lineNet(r) {
+            const d = discNum(r.discount)
+            return d ? lineTotal(this.lineNum(r.quantity), this.round2(this.lineNum(r.unitPrice)), d) : this.lineSub(r)
+        },
         lineSub(r) {
             return r.fileSubTotal != null ? r.fileSubTotal : this.round2(this.lineNum(r.quantity) * this.lineNum(r.unitPrice))
         },
@@ -2129,14 +2170,14 @@ export default {
             if (index === this.createOrderRows.length - 1) { this.addOrderLine(true); return }
             this.$nextTick(() => {
                 const t = this.$refs.createOrderTable
-                const el = t && t.$el ? t.$el.querySelectorAll('.io-up-desc input')[index + 1] : null
+                const el = t && t.$el ? t.$el.querySelectorAll('.io-up-desc textarea')[index + 1] : null
                 if (el) el.focus()
             })
         },
         focusLastLine() {
             this.$nextTick(() => {
                 const t = this.$refs.createOrderTable
-                const inputs = t && t.$el ? t.$el.querySelectorAll('.io-up-desc input') : []
+                const inputs = t && t.$el ? t.$el.querySelectorAll('.io-up-desc textarea') : []
                 if (inputs.length) inputs[inputs.length - 1].focus()
             })
         },
@@ -2253,7 +2294,8 @@ export default {
                         description: String(r.description || '').trim(),
                         quantity: this.lineNum(r.quantity),
                         unitPrice: this.round2(this.lineNum(r.unitPrice)),
-                        subTotal: this.lineSub(r)
+                        discount: discNum(r.discount),
+                        subTotal: this.lineNet(r)
                     }))
                 })
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
@@ -2394,7 +2436,11 @@ export default {
 .io-empty { color: #909399; font-size: 12px; }
 .io-payinfo { font-size: 13px; color: #606266; margin-bottom: 12px; }
 .io-credit { color: #67C23A; font-weight: 600; }
-.io-li-desc { color: #303133; line-height: 1.3; }
+.io-pay-head { margin-top: 4px; }
+.io-li-desc { color: #303133; line-height: 1.3; white-space: pre-line; }
+.io-li-code { color: #303133; font-family: Menlo, Consolas, monospace; font-size: 12px; line-height: 1.4; }
+.io-li-bc { font-family: Menlo, Consolas, monospace; }
+.io-up-desc ::v-deep .el-textarea__inner { padding: 4px 8px; font-size: 12px; line-height: 18px; min-height: 28px !important; font-family: inherit; }
 .io-li-sku { font-size: 12px; color: #909399; line-height: 1.3; margin-top: 1px; }
 .io-li-pager { margin-top: 8px; text-align: right; }
 .io-li-sum { display: flex; justify-content: flex-end; gap: 18px; margin-top: 8px; font-size: 13px; color: #606266; b { color: #303133; } }
