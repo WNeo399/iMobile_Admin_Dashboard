@@ -114,3 +114,8 @@ export function editSummary(e) {
     if (!bits.length) bits.push('GST changed')
     return bits.join(', ')
 }
+
+// Payment terms (2026-12-31): the options, in days — each customer has one,
+// a new order takes it, and it can be changed on the order.
+export const PAYMENT_TERM_DAYS = [10, 15, 30, 60]
+export const termText = (d) => (PAYMENT_TERM_DAYS.indexOf(Number(d)) !== -1 ? `${Number(d)} days` : '')

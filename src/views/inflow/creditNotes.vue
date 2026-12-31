@@ -8,17 +8,26 @@
          One made here starts as Pending: it gives no credit until someone
          with inflow:credit:approve approves it. -->
     <div class="credit-notes app-container">
+        <!-- Whose credit notes (2026-12-31, as on Sales Orders): one vendor
+             at a time — the default vendor to start with — or all of them. -->
+        <div class="cn-vhead">
+            <el-dropdown trigger="click" placement="bottom-start" @command="pickVendor">
+                <span class="cn-vhead-name" title="Switch vendor">{{ query.vendor || 'All vendors' }}<i class="el-icon-arrow-down cn-vhead-arrow" /></span>
+                <el-dropdown-menu slot="dropdown" class="io-vhead-menu">
+                    <el-dropdown-item v-for="v in vendorChoices" :key="v" :command="v" :class="{ 'is-current': v === query.vendor }">{{ v }}</el-dropdown-item>
+                    <el-dropdown-item command="" divided :class="{ 'is-current': !query.vendor }">All vendors</el-dropdown-item>
+                </el-dropdown-menu>
+            </el-dropdown>
+        </div>
+
         <div class="cn-filters">
             <el-input v-model="query.search" size="small" clearable class="f-search"
-                placeholder="Search credit note #, reference, customer, vendor"
+                placeholder="Search credit note #, reference, customer"
                 @keyup.enter.native="reload" @clear="reload">
                 <el-button slot="append" icon="el-icon-search" title="Search" @click="reload" />
             </el-input>
             <el-select v-model="query.customer" size="small" clearable filterable placeholder="Customer" class="f-sel-w" @change="reload">
                 <el-option v-for="c in filters.customers" :key="c" :label="c" :value="c" />
-            </el-select>
-            <el-select v-model="query.vendor" size="small" clearable filterable placeholder="Vendor" class="f-sel-w" @change="reload">
-                <el-option v-for="v in filters.vendors" :key="v" :label="v" :value="v" />
             </el-select>
             <el-date-picker v-model="dateRange" size="small" type="daterange" value-format="yyyy-MM-dd"
                 start-placeholder="From" end-placeholder="To" class="f-date" @change="onDateRange" />
@@ -36,13 +45,12 @@
             </div>
         </div>
 
-        <el-table v-loading="loading" :data="rows" border size="mini" height="calc(100vh - 250px)" class="cn-table"
+        <el-table v-loading="loading" :data="rows" border size="mini" height="calc(100vh - 288px)" class="cn-table"
             empty-text="No credit notes match" @sort-change="onSort">
             <el-table-column prop="invoiceNumber" label="Credit note #" min-width="146" sortable="custom">
                 <template slot-scope="s">
                     <div class="cn-no">
-                        <el-link type="primary" :underline="false" @click="openDetail(s.row)">{{ s.row.invoiceNumber }}</el-link>
-                        <span v-if="s.row.customNumber" class="cn-ref" :title="'Reference: ' + s.row.customNumber">{{ s.row.customNumber }}</span>
+                        <el-link type="primary" :underline="false" @click="openDetail(s.row)">{{ noteNoText(s.row) }}</el-link>
                         <!-- made with items the customer had never ordered -->
                         <el-tooltip v-if="s.row.neverOrderedCount" placement="top"
                             :content="s.row.neverOrderedCount + (s.row.neverOrderedCount === 1 ? ' item was' : ' items were') + ' never ordered by this customer'">
@@ -53,7 +61,7 @@
                             <i class="el-icon-message cn-mailed" />
                         </el-tooltip>
                     </div>
-                    <div v-if="s.row.vendor" class="cn-vendor" :title="s.row.vendor">{{ s.row.vendor }}</div>
+                    <div v-if="s.row.vendor && !query.vendor" class="cn-vendor" :title="s.row.vendor">{{ s.row.vendor }}</div>
                 </template>
             </el-table-column>
             <el-table-column prop="customerName" label="Customer" min-width="120" sortable="custom" show-overflow-tooltip>
@@ -215,6 +223,7 @@
 
 <script>
 import { getInflowCreditNotes, getInflowCreditNote, deleteInflowCreditNote, approveInflowCreditNote, updateInflowCreditRemark, getInflowFilters } from '@/api/inflow'
+import { inflowInvoiceNumberText } from '@/utils/inflowInvoicePdf'
 import invoicePdfMixin from './invoicePdfMixin'
 import EmailInvoiceDialog from './components/EmailInvoiceDialog'
 import NewCreditNoteDialog from './components/NewCreditNoteDialog'
@@ -227,6 +236,8 @@ export default {
     mixins: [invoicePdfMixin],
     data() {
         return {
+            // the vendor heading was changed by hand (the default no longer applies)
+            vendorPicked: false,
             loading: false,
             rows: [],
             total: 0,
@@ -263,7 +274,13 @@ export default {
         },
         hasFilters() {
             const q = this.query
-            return !!(String(q.search || '').trim() || q.customer || q.vendor || q.dateFrom || q.dateTo)
+            return !!(String(q.search || '').trim() || q.customer || q.dateFrom || q.dateTo)
+        },
+        // The vendors the heading offers: those with orders, and the default one.
+        vendorChoices() {
+            const list = (this.filters.vendors || []).slice()
+            for (const v of [this.filters.defaultVendor, this.query.vendor]) if (v && list.indexOf(v) === -1) list.push(v)
+            return list.sort((a, b) => a.localeCompare(b))
         },
         pagedLines() {
             const all = (this.detail && this.detail.lineItems) || []
@@ -283,8 +300,12 @@ export default {
     },
     created() {
         if (this.$route.query.customer) this.query.customer = String(this.$route.query.customer)
-        this.loadFilters()
-        this.load()
+        // The list starts on the default vendor (E N F), so it waits for the
+        // vendors. A link to one customer's credit notes shows all vendors.
+        this.loadFilters().then(() => {
+            if (!this.vendorPicked && !this.query.customer) this.query.vendor = this.filters.defaultVendor || ''
+            this.load()
+        })
         this.maybeOpenFromQuery()
     },
     // Keep-alive: ?open=<id> must also work when the page is revisited, and
@@ -323,6 +344,14 @@ export default {
             }
         },
         reload() { this.query.page = 1; this.load() },
+        pickVendor(v) {
+            this.vendorPicked = true
+            if (v === this.query.vendor) return
+            this.query.vendor = v
+            this.reload()
+        },
+        // A credit note's number as the list shows it: ICN-10001-(ref), like its PDF.
+        noteNoText(row) { return inflowInvoiceNumberText(row) },
         setState(v) {
             if (this.query.state === v) return
             this.query.state = v
@@ -343,7 +372,7 @@ export default {
         },
         resetFilters() {
             this.dateRange = []
-            Object.assign(this.query, { search: '', customer: '', vendor: '', state: '', dateFrom: '', dateTo: '', page: 1 })
+            Object.assign(this.query, { search: '', customer: '', state: '', dateFrom: '', dateTo: '', page: 1 })
             this.load()
         },
         // ?open=<id> opens that credit note (from an order's payment, the
@@ -519,6 +548,9 @@ export default {
 
 <style lang="scss" scoped>
 .credit-notes { padding: 12px 16px; }
+.cn-vhead { display: flex; align-items: center; margin-bottom: 10px; }
+.cn-vhead-name { font-size: 18px; font-weight: 600; color: #303133; line-height: 28px; cursor: pointer; outline: none; &:hover { color: #1890ff; } }
+.cn-vhead-arrow { font-size: 14px; margin-left: 8px; color: #909399; }
 .cn-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .f-search { width: 370px; }
 .f-sel-w { width: 170px; }
@@ -555,7 +587,6 @@ export default {
 .cn-table { border-radius: 0 0 6px 6px; }
 .cn-no { line-height: 1.3; }
 .cn-vendor { font-size: 11px; color: #909399; line-height: 1.3; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cn-ref { margin-left: 6px; padding: 0 5px; border-radius: 3px; background: #f4f4f5; color: #606266; font-size: 11px; line-height: 16px; display: inline-block; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 .cn-ref-head { margin-left: 10px; padding: 1px 7px; border-radius: 3px; background: #f4f4f5; color: #606266; font-size: 12px; vertical-align: middle; }
 .cn-never-ico { margin-left: 6px; color: #f56c6c; font-size: 13px; cursor: help; }
 .cn-mailed { color: #67C23A; margin-left: 6px; font-size: 13px; }
@@ -601,4 +632,8 @@ export default {
 .cn-pdf-frame { width: 100%; height: 100%; border: none; display: block; }
 .cn-pdf-open { margin-right: 12px; }
 .cn-pdf-note { float: left; line-height: 32px; font-size: 12px; color: #909399; i { margin-right: 4px; } }
+</style>
+<style lang="scss">
+/* the vendor menu is drawn in <body>: the current vendor is marked */
+.io-vhead-menu .el-dropdown-menu__item.is-current { color: #1890ff; font-weight: 600; }
 </style>

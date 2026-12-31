@@ -20,6 +20,11 @@
                 </el-select>
                 <div class="nc-hint">One of the Zoho Inventory price lists. It fills a line's Unit Price in the order (ex GST).</div>
             </el-form-item>
+            <el-form-item label="Payment Terms">
+                <el-select v-model="form.paymentTermDays" clearable placeholder="No payment terms" class="nc-pl">
+                    <el-option v-for="d in termDays" :key="d" :label="d + ' days'" :value="d" />
+                </el-select>
+            </el-form-item>
             <el-form-item label="Default Vendor">
                 <el-select v-model="form.defaultVendor" clearable filterable class="nc-full"
                     :placeholder="generalVendor ? generalVendor + ' (default)' : 'No default vendor'">
@@ -43,6 +48,7 @@
 
 <script>
 import { createInflowCustomer } from '@/api/inflow'
+import { PAYMENT_TERM_DAYS } from '@/utils/inflowOrderLines'
 
 // The four Zoho Inventory price lists (the backend's CUSTOMER_PRICE_LISTS).
 const PRICE_LISTS = [
@@ -51,7 +57,7 @@ const PRICE_LISTS = [
     { key: 'svip', label: 'SVIP' },
     { key: 'wholesale', label: 'Wholesale' }
 ]
-const BLANK = { name: '', phone: '', email: '', address: '', remark: '', priceList: '', defaultVendor: '' }
+const BLANK = { name: '', phone: '', email: '', address: '', remark: '', priceList: '', defaultVendor: '', paymentTermDays: '' }
 
 export default {
     name: 'InflowNewCustomerDialog',
@@ -64,7 +70,7 @@ export default {
         generalVendor: { type: String, default: '' }
     },
     data() {
-        return { priceLists: PRICE_LISTS, form: { ...BLANK }, saving: false }
+        return { priceLists: PRICE_LISTS, termDays: PAYMENT_TERM_DAYS, form: { ...BLANK }, saving: false }
     },
     methods: {
         reset() {
@@ -82,6 +88,7 @@ export default {
                 address: String(f.address || '').trim(),
                 remark: String(f.remark || '').trim(),
                 priceList: f.priceList || '',
+                paymentTermDays: f.paymentTermDays || '',
                 defaultVendor: f.defaultVendor || ''
             }
             if (!data.name) { this.$message.warning("Type the customer's name."); return }

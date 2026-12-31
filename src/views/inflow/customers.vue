@@ -32,6 +32,9 @@
                     <span v-else class="ic-muted">—</span>
                 </template>
             </el-table-column>
+            <el-table-column label="Terms" width="86" align="center">
+                <template slot-scope="s"><span v-if="s.row.paymentTermDays">{{ s.row.paymentTermDays }} days</span><span v-else class="ic-muted">—</span></template>
+            </el-table-column>
             <el-table-column prop="orderCount" label="Orders" width="95" align="right" sortable="custom" />
             <!-- What the customer owes, and the credit (unapplied credit
                  notes) it can still use — as Zoho shows a customer. -->
@@ -107,6 +110,11 @@
                                 <el-option v-for="p in priceLists" :key="p.key" :label="p.label" :value="p.key" />
                             </el-select>
                             <div class="ic-hint">One of the Zoho Inventory price lists. Sales Orders → New Order fills a line's Unit Price from it (ex GST).</div>
+                        </el-form-item>
+                        <el-form-item label="Payment Terms">
+                            <el-select v-model="detailForm.paymentTermDays" clearable placeholder="No payment terms" class="ic-pl-select">
+                                <el-option v-for="d in termDays" :key="d" :label="d + ' days'" :value="d" />
+                            </el-select>
                         </el-form-item>
                         <el-form-item label="Default Vendor">
                             <el-select v-model="detailForm.defaultVendor" clearable filterable class="ic-vendor-select"
@@ -315,6 +323,7 @@ import {
     getInflowOrder, getInflowPortal, createInflowPortalUser, updateInflowPortalUser, deleteInflowPortalUser,
     getInflowFilters
 } from '@/api/inflow'
+import { PAYMENT_TERM_DAYS } from '@/utils/inflowOrderLines'
 import { checkPermi } from '@/utils/permission'
 
 // The four Zoho Inventory price lists (the backend's CUSTOMER_PRICE_LISTS).
@@ -324,7 +333,7 @@ const PRICE_LISTS = [
     { key: 'svip', label: 'SVIP' },
     { key: 'wholesale', label: 'Wholesale' }
 ]
-const BLANK = { name: '', phone: '', email: '', address: '', remark: '', priceList: '', defaultVendor: '' }
+const BLANK = { name: '', phone: '', email: '', address: '', remark: '', priceList: '', defaultVendor: '', paymentTermDays: '' }
 const NO_PAY = { count: 0, cash: 0, creditApplied: 0, availableCredit: 0 }
 const has = (v, q) => String(v || '').toLowerCase().indexOf(q) !== -1
 
@@ -340,6 +349,7 @@ export default {
             sort: 'balance',
             order: 'descending',
             priceLists: PRICE_LISTS,
+            termDays: PAYMENT_TERM_DAYS,
             // Default Vendor: the vendors to pick from, and the vendor a
             // customer without its own gets (marked Default on InFlow → Vendor)
             vendorOptions: [],
@@ -557,6 +567,7 @@ export default {
                 address: row.address || '',
                 remark: row.remark || '',
                 priceList: row.priceList || '',
+                paymentTermDays: row.paymentTermDays || '',
                 defaultVendor: row.defaultVendor || ''
             }
             this.detailVisible = true
@@ -580,6 +591,7 @@ export default {
                 address: String(f.address || '').trim(),
                 remark: String(f.remark || '').trim(),
                 priceList: f.priceList || '',
+                paymentTermDays: f.paymentTermDays || '',
                 defaultVendor: f.defaultVendor || ''
             }
             if (!data.name) { this.$message.warning("Type the customer's name."); return }

@@ -1,22 +1,20 @@
-// An InFlow invoice drawn in the browser for an order that has no InFlow PDF
-// (hand-entered orders — user ask 2026-10-07). Same structure and look as
-// InFlow's own invoice (Invoice-SO-003829 as the example): US Letter; the
-// vendor block top left, INVOICE + number + date top right; billing /
-// shipping address, contact, phone; due date and payment terms; the item
-// table (ITEM, DESCRIPTION, QUANTITY, UNIT PRICE, SUB-TOTAL); sub-total, tax
-// and total; "Page x of y". Later pages repeat the header block and the
-// table heading. Positions are in points, measured off the example.
+// A sales order / credit note drawn in the browser for an order that has no
+// InFlow PDF. Layout = InFlow's own Sales Order (the user's example
+// SalesOrder-SO-261558(CPS).pdf, 2026-12-31) — positions in points, measured
+// off it: US Letter; the vendor block top left with its bank lines under it
+// (Bank / Name / ABN / BSB + ACC); SALES ORDER + order # + date top right;
+// billing / shipping address, contact, phone; payment terms; the item table
+// (ITEM, DESCRIPTION, QUANTITY, UNIT PRICE, [DISCOUNT], SUB-TOTAL); remarks
+// left of the totals (SUB-TOTAL, [SHIPPING], GST, TOTAL); "Page x of y".
+// Later pages repeat the header block and the table heading.
 //
-// order: an InFlow sales order (invoiceNumber, invoiceDate / invoiceDateRaw,
-// isCreditNote, lineItems [{ sku, description, quantity, unitPrice,
-// subTotal }], subtotal, tax, totalAmount) with `invoiceParties`
-// ({ vendor: { name, address, email, phone, abn }, customer: { name,
-// billingAddress, shippingAddress, contact, phone, paymentTerms } }) as the
-// order detail endpoints return it for orders without a PDF.
-// Since 2026-12-29 the vendor also carries mobile and its bank details
-// (bank, accountName, bsb, acc — InFlow → Vendor): mobile joins the vendor
-// block, and the bank details are printed left of the totals (an invoice
-// only — a credit note has nothing to pay).
+// order: an InFlow sales order (invoiceNumber, customNumber, invoiceDate /
+// invoiceDateRaw, isCreditNote, paymentTermDays, remark, lineItems [{ sku,
+// description, quantity, unitPrice, subTotal }], subtotal, shippingCost,
+// tax, totalAmount) with `invoiceParties` ({ vendor: { name, address, email,
+// phone, mobile, abn, bank, accountName, bsb, acc }, customer: { name,
+// billingAddress, shippingAddress, contact, phone } }) as the order detail
+// endpoints return it for orders without a PDF.
 import { jsPDF } from 'jspdf'
 
 const ORANGE = [237, 166, 61]
@@ -26,18 +24,24 @@ const LABEL = [144, 144, 144]
 const RULE = [200, 200, 200]
 
 const PAGE_W = 612
-const L = 30.5
-const R = 580.5
-// table columns
-const COL = { item: L, desc: 162, qty: 455, unit: 517, sub: 579 }
-const DESC_W = 190
-const ROW_STEP = 26.7
-const LINE_STEP = 10.7
+const L = 28.3
+const R = 584.3
+// the parties: value column on the left, the shipping side on the right
+const VAL_X = 100.4
+const SHIP_LABEL_X = 325.6
+const SHIP_X = 398.3
+// table columns (DISCOUNT only when a line carries one)
+const COL = { item: L, desc: 108.8, qty: 370.7, unit: 445.3, disc: 504.5, sub: 581.7 }
+const ITEM_W = 74
+const DESC_W = 152
+const ROW_STEP = 17.7
+const LINE_STEP = 10.5
 const BOTTOM = 728
-// the bank details block, left of the totals (which start at x 438.5)
-const BANK_W = 350
-const BANK_STEP = 11.5
-const FOOTER_Y = 755
+// remarks left of the totals (which start at x 440.2)
+const REMARK_X = 112.6
+const REMARK_W = 310
+const TOTALS_X = 440.2
+const FOOTER_Y = 759.3
 
 const pad = n => String(n).padStart(2, '0')
 // InFlow's date style: the day without a leading zero (2/09/2026)
@@ -61,14 +65,16 @@ function money(v) {
 }
 const lines = v => String(v || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
 
-// "Net 30" → 30 days after the invoice date
-function dueDateOf(order, terms) {
-    const m = /net\s*(\d+)/i.exec(String(terms || ''))
-    if (!m) return ''
-    const base = parseDMY(order.invoiceDateRaw) || (order.invoiceDate ? new Date(new Date(order.invoiceDate).toLocaleString('en-US', { timeZone: 'Australia/Melbourne' })) : null)
-    if (!base) return ''
-    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + Number(m[1]))
-    return inflowDay(d)
+// The order's payment terms as printed: "30 days". The order's own days
+// (2026-12-31); an order from before that falls back to what the customer's
+// invoice details held ("Net 30" → "30 days").
+export function inflowPaymentTermsText(order) {
+    if (!order || order.isCreditNote) return ''
+    const d = Number(order.paymentTermDays)
+    if (d > 0) return `${d} days`
+    const old = String(((order.invoiceParties || {}).customer || {}).paymentTerms || '').trim()
+    const m = /(\d+)/.exec(old)
+    return m ? `${Number(m[1])} days` : old
 }
 
 export function inflowInvoiceFileName(order) {
@@ -76,7 +82,7 @@ export function inflowInvoiceFileName(order) {
     return `${order && order.isCreditNote ? 'CreditNote' : 'Invoice'}-${no}.pdf`
 }
 
-// The number as the invoice shows it: the order's ref (custom number), when
+// The number as the document shows it: the order's ref (custom number), when
 // it has one, follows it — "ISO-10003-(PO 77)" (user 2026-12-31).
 export function inflowInvoiceNumberText(order) {
     const no = String((order && order.invoiceNumber) || '').trim()
@@ -89,157 +95,164 @@ export function buildInflowInvoicePdf(order) {
     const parties = order.invoiceParties || {}
     const vendor = parties.vendor || { name: order.vendor || '' }
     const customer = parties.customer || { name: order.customerName || '' }
-    const title = order.isCreditNote ? 'CREDIT NOTE' : 'INVOICE'
+    const title = order.isCreditNote ? 'CREDIT NOTE' : 'SALES ORDER'
     const raw = parseDMY(order.invoiceDateRaw)
     const dateText = raw ? inflowDay(raw) : order.invoiceDateRaw || ddmmyyyy(order.invoiceDate)
-    doc.setProperties({ title: `${order.isCreditNote ? 'CreditNote' : 'Invoice'}-${inflowInvoiceNumberText(order)}` })
+    doc.setProperties({ title: `${order.isCreditNote ? 'CreditNote' : 'SalesOrder'}-${inflowInvoiceNumberText(order)}` })
 
     const font = (size, style = 'normal', color = TEXT) => {
         doc.setFont('helvetica', style)
         doc.setFontSize(size)
         doc.setTextColor(color[0], color[1], color[2])
     }
+    const hasDiscount = (order.lineItems || []).some(li => Number(li && li.discount) > 0)
 
-    // ── the block every page starts with: vendor + INVOICE / number / date
+    // ── the block every page starts with: vendor (+ its bank lines) on the
+    // left, SALES ORDER / order # / date on the right
     const header = () => {
-        let y = 56
+        let y = 51.5
         font(7.5, 'bold', TEXT)
         doc.text(vendor.name || '', L, y)
         font(7, 'normal', SOFT)
-        for (const ln of lines(vendor.address)) { y += 11.5; doc.text(ln, L, y) }
-        const kv = [['email', vendor.email], ['phone', vendor.phone], ['mobile', vendor.mobile], ['ABN', vendor.abn]].filter(x => x[1])
-        for (const [k, v] of kv) { y += 11.5; doc.text(k, L, y); doc.text(String(v), L + 26, y) }
+        for (const ln of lines(vendor.address)) { y += 12; doc.text(ln, L, y) }
+        const kv = [['email', vendor.email], ['tel', vendor.phone], ['mobile', vendor.mobile]].filter(x => x[1])
+        for (const [k, v] of kv) { y += 11.8; doc.text(k, L, y); doc.text(String(v), L + 36, y) }
+        // how to pay: Bank / Name / ABN / BSB + ACC (a credit note has
+        // nothing to pay — only the ABN)
+        const bsbAcc = [vendor.bsb ? `BSB: ${vendor.bsb}` : '', vendor.acc ? `ACC:${vendor.acc}` : ''].filter(Boolean).join('  ')
+        const bank = (order.isCreditNote
+            ? [vendor.abn ? `ABN: ${vendor.abn}` : '']
+            : [vendor.bank ? `Bank: ${vendor.bank}` : '', vendor.accountName ? `Name: ${vendor.accountName}` : '', vendor.abn ? `ABN: ${vendor.abn}` : '', bsbAcc]
+        ).filter(Boolean)
+        bank.forEach((ln, i) => { y += i ? 9.7 : 12.3; doc.text(ln, L, y) })
 
         font(19, 'normal', ORANGE)
-        doc.text(title, R, 59, { align: 'right' })
-        font(8, 'normal', ORANGE)
-        doc.text(order.isCreditNote ? 'credit note #' : 'invoice #', 441, 77)
+        doc.text(title, R, 78.5, { align: 'right' })
+        font(9, 'normal', ORANGE)
+        doc.text(order.isCreditNote ? 'credit note #' : 'order #', 442.7, 94.6)
         // number-(ref): a long ref wraps under the number, the date moves down
-        font(8, 'normal', TEXT)
-        const noLines = doc.splitTextToSize(inflowInvoiceNumberText(order), R - 441 - 56).slice(0, 3)
-        noLines.forEach((ln, i) => doc.text(ln, R, 77 + i * 10, { align: 'right' }))
-        const dateY = 94 + (noLines.length - 1) * 10
+        font(9, 'normal', TEXT)
+        const noLines = doc.splitTextToSize(inflowInvoiceNumberText(order), R - 442.7 - 58).slice(0, 3)
+        noLines.forEach((ln, i) => doc.text(ln, R, 94.6 + i * 11, { align: 'right' }))
+        const dateY = 112.6 + (noLines.length - 1) * 11
         doc.text(dateText, R, dateY, { align: 'right' })
-        font(8, 'normal', ORANGE)
-        doc.text('date', 441, dateY)
+        font(9, 'normal', ORANGE)
+        doc.text('date', 442.7, dateY)
         return Math.max(y, dateY)
     }
 
     const tableHead = (y) => {
-        font(7.5, 'normal', LABEL)
+        font(8, 'normal', LABEL)
         doc.text('ITEM', COL.item, y)
         doc.text('DESCRIPTION', COL.desc, y)
         doc.text('QUANTITY', COL.qty, y, { align: 'right' })
         doc.text('UNIT PRICE', COL.unit, y, { align: 'right' })
+        if (hasDiscount) doc.text('DISCOUNT', COL.disc, y, { align: 'right' })
         doc.text('SUB-TOTAL', COL.sub, y, { align: 'right' })
         doc.setDrawColor(RULE[0], RULE[1], RULE[2])
         doc.setLineWidth(0.6)
-        doc.line(L, y + 13.5, R, y + 13.5)
-        return y + 25 // the first row's baseline
+        doc.line(L, y + 12.9, R, y + 12.9)
+        return y + 25.1 // the first row's baseline
     }
 
     // ── page 1: the parties, the terms, then the table
-    let top = header()
-    let y = Math.max(129, top + 35)
+    const top = header()
+    let y = Math.max(150, top + 9.7)
     font(8, 'normal', ORANGE)
     doc.text('billing address', L, y)
-    doc.text('shipping address', 387, y, { align: 'right' })
+    doc.text('shipping address', SHIP_LABEL_X, y)
     font(8, 'bold', TEXT)
-    doc.text(customer.name || '', 102, y)
-    doc.text(customer.name || '', 397, y)
+    doc.text(customer.name || '', VAL_X, y)
+    doc.text(customer.name || '', SHIP_X, y)
     font(8, 'normal', TEXT)
     const bill = lines(customer.billingAddress)
     const ship = customer.shippingAddress ? lines(customer.shippingAddress) : bill
-    bill.forEach((ln, i) => doc.text(ln, 102, y + 11 * (i + 1)))
-    ship.forEach((ln, i) => doc.text(ln, 397, y + 11 * (i + 1)))
-    y += 11 * Math.max(bill.length, ship.length)
+    bill.forEach((ln, i) => doc.text(ln, VAL_X, y + 12.1 * (i + 1)))
+    ship.forEach((ln, i) => doc.text(ln, SHIP_X, y + 12.1 * (i + 1)))
+    y += 12.1 * Math.max(bill.length, ship.length)
 
     const contactRows = [['contact', customer.contact], ['phone', customer.phone]].filter(x => x[1])
     if (contactRows.length) {
-        y += 23
+        y += 23.9
         for (const [k, v] of contactRows) {
             font(8, 'normal', ORANGE)
             doc.text(k, L, y)
             font(8, 'normal', TEXT)
-            doc.text(String(v), 102, y)
-            y += 12.5
+            doc.text(String(v), VAL_X, y)
+            y += 12.2
         }
-        y -= 12.5
+        y -= 12.2
     }
 
-    const terms = customer.paymentTerms || ''
-    const due = dueDateOf(order, terms)
-    if (terms || due) {
-        y += 30
-        font(7.5, 'normal', LABEL)
-        doc.text('due date', L, y)
-        doc.text('payment terms', 307, y)
+    const terms = inflowPaymentTermsText(order)
+    if (terms) {
+        y += 29.7
+        font(8, 'normal', LABEL)
+        doc.text('payment terms', L, y)
         font(8, 'normal', TEXT)
-        doc.text(due || '—', L, y + 17)
-        doc.text(terms || '—', 307, y + 17)
-        y += 17
+        doc.text(terms, L, y + 18)
+        y += 18
     }
 
-    y = tableHead(y + 33)
+    y = tableHead(y + 33.4)
 
     // ── the items
     for (const li of order.lineItems || []) {
         font(8, 'normal', TEXT)
         const desc = doc.splitTextToSize(String(li.description || ''), DESC_W)
-        const h = ROW_STEP + LINE_STEP * (desc.length - 1)
-        if (y + LINE_STEP * (desc.length - 1) > BOTTOM) {
+        const item = doc.splitTextToSize(String(li.sku || li.itemNo || ''), ITEM_W)
+        const extra = LINE_STEP * (Math.max(desc.length, item.length, 1) - 1)
+        if (y + extra > BOTTOM) {
             doc.addPage()
-            y = tableHead(Math.max(134, header() + 20))
+            y = tableHead(header() + 22)
             font(8, 'normal', TEXT)
         }
-        doc.text(String(li.sku || li.itemNo || ''), COL.item, y)
+        doc.text(item, COL.item, y, { lineHeightFactor: LINE_STEP / 8 })
         doc.text(desc, COL.desc, y, { lineHeightFactor: LINE_STEP / 8 })
-        doc.text(String(li.quantity != null ? li.quantity : ''), COL.qty - 2, y, { align: 'right' })
+        doc.text(String(li.quantity != null ? li.quantity : ''), COL.qty, y, { align: 'right' })
         doc.text(money(li.unitPrice), COL.unit, y, { align: 'right' })
+        if (Number(li.discount) > 0) doc.text(`${Number(li.discount)} %`, COL.disc, y, { align: 'right' })
         const sub = li.subTotal != null ? li.subTotal : (Number(li.quantity) || 0) * (Number(li.unitPrice) || 0)
         doc.text(money(sub), COL.sub, y, { align: 'right' })
-        y += h
+        y += ROW_STEP + extra
     }
 
-    // ── the totals, with how to pay left of them: the vendor's bank details
-    // (a new page when they don't fit)
+    // ── remarks on the left, the totals on the right (a new page when they
+    // don't fit). An order with a shipping cost gets its own line.
     font(8, 'normal', TEXT)
-    const bankRows = (order.isCreditNote ? [] : [['Bank', vendor.bank], ['Name', vendor.accountName], ['BSB', vendor.bsb], ['ACC', vendor.acc]])
-        .filter(x => x[1])
-        .map(([k, v]) => [k, doc.splitTextToSize(String(v), BANK_W)])
-    const bankLines = bankRows.reduce((n, r) => n + r[1].length, 0)
-    const bankH = bankLines ? 15 + BANK_STEP * (bankLines - 1) : 0
-    // an order with a shipping cost gets its own line in the totals (2026-12-31)
-    const shipping = Number(order.shippingCost) > 0 ? Number(order.shippingCost) : 0
-    const SHIP_STEP = shipping ? 18.5 : 0
-    let ty = y - ROW_STEP + 33
-    if (ty + Math.max(40 + SHIP_STEP, bankH) > BOTTOM) {
-        doc.addPage()
-        ty = Math.max(160, header() + 46)
+    const remarkLines = []
+    for (const ln of String(order.remark || '').replace(/\r\n?/g, '\n').trim().split('\n')) {
+        // a blank line stays a blank line, as typed
+        if (!ln.trim()) remarkLines.push('')
+        else remarkLines.push(...doc.splitTextToSize(ln.trim(), REMARK_W))
     }
-    if (bankRows.length) {
+    const hasRemark = remarkLines.some(Boolean)
+    const shipping = Number(order.shippingCost) > 0 ? Number(order.shippingCost) : 0
+    const SHIP_STEP = shipping ? 18.7 : 0
+    let ty = y + 6.3
+    const room = BOTTOM + 18 - ty
+    if (37.9 + SHIP_STEP > room || (hasRemark && LINE_STEP * (remarkLines.length - 1) > room && remarkLines.length <= 55)) {
+        doc.addPage()
+        ty = header() + 46
+    }
+    if (hasRemark) {
         font(8, 'normal', ORANGE)
-        doc.text('bank details', L, ty)
-        let by = ty + 15
-        for (const [k, vs] of bankRows) {
-            font(7.5, 'normal', LABEL)
-            doc.text(k, L, by)
-            font(8, 'normal', TEXT)
-            for (const ln of vs) { doc.text(ln, L + 34, by); by += BANK_STEP }
-        }
+        doc.text('remarks', L, ty)
+        font(8, 'normal', TEXT)
+        remarkLines.slice(0, 60).forEach((ln, i) => { if (ln) doc.text(ln, REMARK_X, ty + LINE_STEP * i) })
     }
     font(8, 'normal', ORANGE)
-    doc.text('SUB-TOTAL', 438.5, ty)
-    if (shipping) doc.text('SHIPPING', 438.5, ty + 18.5)
-    doc.text('TAX', 438.5, ty + 18.5 + SHIP_STEP)
-    font(10.5, 'normal', ORANGE)
-    doc.text('TOTAL', 438.5, ty + 39 + SHIP_STEP)
+    doc.text('SUB-TOTAL', TOTALS_X, ty)
+    if (shipping) doc.text('SHIPPING', TOTALS_X, ty + 18.7)
+    doc.text('GST', TOTALS_X, ty + 18.7 + SHIP_STEP)
+    font(10.8, 'normal', ORANGE)
+    doc.text('TOTAL', TOTALS_X, ty + 37.9 + SHIP_STEP)
     font(8, 'normal', TEXT)
     doc.text(money(order.subtotal), R, ty, { align: 'right' })
-    if (shipping) doc.text(money(shipping), R, ty + 18.5, { align: 'right' })
-    doc.text(money(order.tax), R, ty + 18.5 + SHIP_STEP, { align: 'right' })
-    font(12, 'normal', TEXT)
-    doc.text(money(order.totalAmount), R, ty + 39 + SHIP_STEP, { align: 'right' })
+    if (shipping) doc.text(money(shipping), R, ty + 18.7, { align: 'right' })
+    doc.text(money(order.tax), R, ty + 18.7 + SHIP_STEP, { align: 'right' })
+    font(10.8, 'normal', TEXT)
+    doc.text(money(order.totalAmount), R, ty + 37.9 + SHIP_STEP, { align: 'right' })
 
     // ── Page x of y
     const pages = doc.getNumberOfPages()

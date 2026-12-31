@@ -30,6 +30,10 @@ export function deleteInflowOrder(id) {
 export function updateInflowOrderRemark(id, remark) {
   return request({ url: `/inflow/salesorders/${id}/remark`, method: 'put', data: { remark } })
 }
+// One order's payment terms, in days (10 / 15 / 30 / 60); '' = none
+export function updateInflowPaymentTerms(id, paymentTermDays) {
+  return request({ url: `/inflow/salesorders/${id}/payment-terms`, method: 'put', data: { paymentTermDays } })
+}
 export function updateInflowCreditRemark(id, remark) {
   return request({ url: `/inflow/creditnotes/${id}/remark`, method: 'put', data: { remark } })
 }
