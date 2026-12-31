@@ -623,9 +623,9 @@
                         <el-option v-for="c in customerOptions" :key="c" :label="c" :value="c" />
                     </el-select>
                 </el-form-item>
-                <el-form-item label="Supplier" required>
+                <el-form-item label="Company" required>
                     <el-select v-model="orderFrom.vendor" filterable allow-create default-first-option
-                        placeholder="Pick a supplier — or type a new name" style="width:100%">
+                        placeholder="Pick a company — or type a new name" style="width:100%">
                         <el-option v-for="v in vendorOptions" :key="v" :label="v" :value="v" />
                     </el-select>
                 </el-form-item>

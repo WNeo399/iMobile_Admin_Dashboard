@@ -27,8 +27,8 @@
                         :clearable="false" class="cn-full" />
                 </el-form-item>
                 <el-form-item required>
-                    <span slot="label">Supplier<span v-if="vendorNote" class="cn-lbl-note">{{ vendorNote }}</span></span>
-                    <el-select v-model="form.vendor" filterable placeholder="Pick a supplier" class="cn-full" @change="vendorTouched = true">
+                    <span slot="label">Company<span v-if="vendorNote" class="cn-lbl-note">{{ vendorNote }}</span></span>
+                    <el-select v-model="form.vendor" filterable placeholder="Pick a company" class="cn-full" @change="vendorTouched = true">
                         <el-option v-for="v in vendorOptions" :key="v" :label="v" :value="v" />
                     </el-select>
                 </el-form-item>
@@ -117,7 +117,6 @@
         </el-table>
         <div class="cn-add" @click="add(true)">
             <i class="el-icon-plus" /> Add line
-            <span class="cn-dim">— Enter in the last Unit Price adds one too</span>
         </div>
 
         <div class="cn-foot">
@@ -125,6 +124,17 @@
                 <div v-if="checking" class="cn-checking"><i class="el-icon-loading" /> Checking the items…</div>
             </div>
             <div class="cn-totals">
+                <!-- the discount rate: the customer's own, changeable for this credit note (2026-12-31) -->
+                <div class="cn-tot-row">
+                    <span>Discount</span>
+                    <span class="cn-disc">
+                        <span v-if="totals.discountAmount" class="cn-disc-amt">−{{ money(totals.discountAmount) }}</span>
+                        <el-input v-model="form.discountPercent" size="mini" class="cn-disc-input" :class="{ 'cn-disc-bad': discWrong }"
+                            placeholder="0" @focus="$event.target.select()" @input="discTouched = true">
+                            <template slot="append">%</template>
+                        </el-input>
+                    </span>
+                </div>
                 <div class="cn-tot-row"><span>Subtotal</span><span>{{ money(totals.subtotal) }}</span></div>
                 <div class="cn-tot-row">
                     <el-checkbox v-model="form.includeTax" class="cn-gst">GST (10%)</el-checkbox>
@@ -144,7 +154,7 @@
 <script>
 import { getInflowNextCreditNumber, checkInflowCreditLines, createInflowCreditNote } from '@/api/inflow'
 import { searchProducts } from '@/api/zoho/products/product'
-import { editRow, rowBlank, rowHasName, rowError, rowSub, qtyBad, priceBad, lineNum, linesPayload, totalsOf } from '@/utils/inflowOrderLines'
+import { editRow, rowBlank, rowHasName, rowError, rowSub, qtyBad, priceBad, lineNum, linesPayload, totalsOf, discNum, discBad, discText } from '@/utils/inflowOrderLines'
 import QtyStepper from './QtyStepper'
 
 const norm = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase()
@@ -166,12 +176,16 @@ export default {
         // the vendor marked Default on the Vendor page, and each customer's own
         defaultVendor: { type: String, default: '' },
         customerVendors: { type: Object, default: () => ({}) },
+        // lower-case customer name → their discount rate (%)
+        customerDiscounts: { type: Object, default: () => ({}) },
         // start with this customer (the list is filtered on it)
         presetCustomer: { type: String, default: '' }
     },
     data() {
         return {
-            form: { customNumber: '', invoiceDate: '', vendor: '', customerName: '', remark: '', includeTax: true },
+            form: { customNumber: '', invoiceDate: '', vendor: '', customerName: '', remark: '', includeTax: true, discountPercent: '' },
+            // the Discount box was typed in: a change of customer leaves it
+            discTouched: false,
             rows: [newRow()],
             nextNumber: '',
             // the customer's price list ({ key, label }), told by the check
@@ -180,10 +194,16 @@ export default {
             checking: false, saving: false
         }
     },
+    watch: {
+        // a line filled in gets an empty one under it, ready to type (user 2026-12-31)
+        needsLine(v) { if (v && this.visible) this.rows.push(newRow()) }
+    },
     computed: {
+        needsLine() { return !this.rows.length || !rowBlank(this.rows[this.rows.length - 1]) },
         liveRows() { return this.rows.filter(r => !rowBlank(r)) },
         units() { return this.liveRows.reduce((s, r) => s + lineNum(r.quantity), 0) },
-        totals() { return totalsOf(this.rows, this.form.includeTax) },
+        totals() { return totalsOf(this.rows, this.form.includeTax, 0, this.form.discountPercent) },
+        discWrong() { return discBad(this.form.discountPercent) },
         badRows() { return this.rows.filter(r => rowError(r)).length },
         vendorNote() {
             if (this.vendorTouched || !this.form.vendor) return ''
@@ -192,11 +212,11 @@ export default {
         canSave() {
             const f = this.form
             return !this.saving && !!String(f.customerName || '').trim() && !!String(f.vendor || '').trim() &&
-                this.liveRows.length > 0 && !this.badRows && this.totals.totalAmount > 0
+                this.liveRows.length > 0 && !this.badRows && !this.discWrong && this.totals.totalAmount > 0
         },
         saveNote() {
             if (!String(this.form.customerName || '').trim()) return 'Pick the customer'
-            if (!String(this.form.vendor || '').trim()) return 'Pick the supplier'
+            if (!String(this.form.vendor || '').trim()) return 'Pick the company'
             if (!this.liveRows.length) return 'Add the items to credit'
             if (this.badRows) return `${this.badRows} line${this.badRows === 1 ? ' needs' : 's need'} fixing`
             if (!(this.totals.totalAmount > 0)) return 'Give at least one line a price'
@@ -211,8 +231,9 @@ export default {
             const d = new Date(); const p = n => String(n).padStart(2, '0')
             this.form = {
                 customNumber: '', invoiceDate: `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`,
-                vendor: '', customerName: '', remark: '', includeTax: true
+                vendor: '', customerName: '', remark: '', includeTax: true, discountPercent: ''
             }
+            this.discTouched = false
             this.rows = [newRow()]
             this.priceList = null
             this.vendorTouched = false
@@ -253,6 +274,10 @@ export default {
         // The customer decides everything the check says: start over on it.
         onCustomer() {
             this.priceList = null
+            // the customer's own discount rate, unless one was typed
+            if (!this.discTouched) {
+                this.form.discountPercent = discText((this.customerDiscounts || {})[String(this.form.customerName || '').trim().toLowerCase()])
+            }
             // …the prices too: one that was filled in is this customer's again
             this.rows.forEach(r => { r.check = null; r.checkKey = ''; r.pricedFor = '' })
             // the supplier: the customer's own (InFlow → Customer); else who
@@ -260,7 +285,7 @@ export default {
             if (!this.vendorTouched) {
                 const own = (this.customerVendors || {})[String(this.form.customerName || '').toLowerCase()]
                 this.form.vendor = own || ''
-                this.vendorFrom = own ? "the customer's vendor" : ''
+                this.vendorFrom = own ? "the customer's company" : ''
             }
             this.runCheck()
         },
@@ -286,8 +311,8 @@ export default {
                 this.priceList = r.priceList || null
                 if (!this.vendorTouched && !this.form.vendor) {
                     const last = r.lastVendor && this.vendorOptions.find(v => String(v).toLowerCase() === String(r.lastVendor).toLowerCase())
-                    if (last) { this.form.vendor = last; this.vendorFrom = 'their last supplier' } else if (this.defaultVendor && this.vendorOptions.includes(this.defaultVendor)) {
-                        this.form.vendor = this.defaultVendor; this.vendorFrom = 'default vendor'
+                    if (last) { this.form.vendor = last; this.vendorFrom = 'their last company' } else if (this.defaultVendor && this.vendorOptions.includes(this.defaultVendor)) {
+                        this.form.vendor = this.defaultVendor; this.vendorFrom = 'default company'
                     }
                 }
                 const answers = r.lines || []
@@ -404,9 +429,13 @@ export default {
         onPriceEnter(i) {
             if (i === this.rows.length - 1) this.add(true)
             else {
-                const t = this.$refs.table
-                const el = t && t.$el ? t.$el.querySelectorAll('.cn-price input')[i + 1] : null
-                if (el) el.focus()
+                // the empty line under it starts at its description; else the next price
+                this.$nextTick(() => {
+                    const t = this.$refs.table
+                    const sel = rowBlank(this.rows[i + 1]) ? '.cn-desc input' : '.cn-price input'
+                    const el = t && t.$el ? t.$el.querySelectorAll(sel)[i + 1] : null
+                    if (el) el.focus()
+                })
             }
         },
         async save() {
@@ -420,6 +449,8 @@ export default {
                     customerName: String(f.customerName).trim(), vendor: String(f.vendor).trim(),
                     invoiceDate: f.invoiceDate, customNumber: f.customNumber, remark: String(f.remark || '').trim(),
                     includeTax: !!f.includeTax,
+                    // sent always ('' typed = none): the box already holds the customer's
+                    discountPercent: discNum(f.discountPercent),
                     lineItems: linesPayload(this.rows).map(l => ({ imbSku: l.imbSku, description: l.description, quantity: l.quantity, unitPrice: l.unitPrice }))
                 })
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
@@ -487,6 +518,12 @@ export default {
     display: flex; align-items: center; justify-content: space-between;
     width: 300px; padding: 3px 0; font-size: 13px; color: #606266;
 }
+.cn-disc { display: inline-flex; align-items: center; }
+.cn-disc-amt { color: #F56C6C; margin-right: 10px; }
+.cn-disc-input { width: 92px; }
+.cn-disc-input ::v-deep .el-input__inner { text-align: right; }
+.cn-disc-input ::v-deep .el-input-group__append { padding: 0 8px; }
+.cn-disc-bad ::v-deep .el-input__inner { border-color: #F56C6C; }
 .cn-gst ::v-deep .el-checkbox__label { font-size: 13px; color: #606266; padding-left: 6px; }
 .cn-grand { margin-top: 4px; padding-top: 7px; border-top: 1px solid #ebeef5; font-size: 15px; font-weight: 600; color: #303133; }
 .cn-note { margin-right: 12px; font-size: 12px; color: #909399; }

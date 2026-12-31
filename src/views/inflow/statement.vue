@@ -15,7 +15,7 @@
         <div class="stmt-body">
             <!-- Vendor tree — a statement is per vendor; pick one (first is selected by default). -->
             <div class="stmt-tree-panel" v-loading="loading">
-                <div class="stmt-tree-head">Vendors</div>
+                <div class="stmt-tree-head">Companies</div>
                 <el-tree ref="vendorTree" class="stmt-tree" :data="vendorTree" node-key="id"
                     :expand-on-click-node="false" highlight-current
                     :current-node-key="vendorFilter" @node-click="onVendorClick">
@@ -24,7 +24,7 @@
                         <span class="vt-amt" :class="outClass(data.outstanding)">{{ money(data.outstanding) }}</span>
                     </span>
                 </el-tree>
-                <div v-if="!vendorTree.length && !loading" class="stmt-tree-empty">No vendors</div>
+                <div v-if="!vendorTree.length && !loading" class="stmt-tree-empty">No companies</div>
             </div>
 
             <div class="stmt-main">
@@ -115,7 +115,7 @@
             <div v-loading="detailLoading">
                 <template v-if="detail">
                     <el-descriptions :column="2" size="small" border class="stmt-desc">
-                        <el-descriptions-item label="Vendor">{{ detail.vendor || '—' }}</el-descriptions-item>
+                        <el-descriptions-item label="Company">{{ detail.vendor || '—' }}</el-descriptions-item>
                         <el-descriptions-item label="Invoice date">{{ dateStr(detail) }}</el-descriptions-item>
                         <el-descriptions-item label="Status"><el-tag size="mini" :type="statusTag(detail.status)">{{ statusLabel(detail.status) }}</el-tag></el-descriptions-item>
                         <el-descriptions-item label="Subtotal">{{ money(detail.subtotal) }}</el-descriptions-item>

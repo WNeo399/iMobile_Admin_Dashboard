@@ -10,15 +10,15 @@
                 placeholder="Search name, email, phone or ABN…" prefix-icon="el-icon-search" @input="page = 1" />
             <span class="iv-spacer" />
             <span class="iv-meta">{{ filtered.length.toLocaleString() }} vendor{{ filtered.length === 1 ? '' : 's' }}</span>
-            <el-button v-hasPermi="['inflow:order:create']" size="small" type="primary" icon="el-icon-plus" @click="openNew">New Vendor</el-button>
+            <el-button v-hasPermi="['inflow:order:create']" size="small" type="primary" icon="el-icon-plus" @click="openNew">New Company</el-button>
             <el-button size="small" icon="el-icon-refresh" :loading="loading" @click="load">Refresh</el-button>
         </div>
 
         <el-table v-loading="loading" :data="paged" border size="mini" height="calc(100vh - 210px)" @sort-change="onSort">
-            <el-table-column prop="name" label="Vendor" min-width="170" sortable="custom" show-overflow-tooltip>
+            <el-table-column prop="name" label="Company" min-width="170" sortable="custom" show-overflow-tooltip>
                 <template slot-scope="s">
                     <el-tag v-if="s.row.isDefault" size="mini" type="success" effect="plain" class="iv-def"
-                        title="New Order starts with this vendor">Default</el-tag>
+                        title="New Order starts with this company">Default</el-tag>
                     <span class="iv-name" @click="openEdit(s.row)">{{ s.row.name }}</span>
                 </template>
             </el-table-column>
@@ -43,8 +43,12 @@
                     <span v-if="s.row.mail && s.row.mail.ready" class="iv-mail" :title="mailTitle(s.row.mail)" @click="openEmail(s.row)">
                         <i :class="s.row.mail.testOk === false ? 'el-icon-warning iv-mail-warn' : 'el-icon-success iv-mail-ok'" />{{ s.row.mail.email }}
                     </span>
-                    <el-button v-else-if="canEdit" size="mini" type="text" icon="el-icon-message" class="iv-mail-setup" @click="openEmail(s.row)">Set up</el-button>
+                    <el-button v-else-if="canEdit || (s.row.userMails && s.row.userMails.length)" size="mini" type="text" icon="el-icon-message" class="iv-mail-setup" @click="openEmail(s.row)">{{ canEdit ? 'Set up' : 'View' }}</el-button>
                     <span v-else class="iv-muted">Not set up</span>
+                    <!-- users who send from their own mailbox for this vendor -->
+                    <span v-if="s.row.userMails && s.row.userMails.length" class="iv-mail-users" :title="userMailsTitle(s.row.userMails)" @click="openEmail(s.row)">
+                        +{{ s.row.userMails.length }} {{ s.row.userMails.length === 1 ? 'user' : 'users' }}
+                    </span>
                 </template>
             </el-table-column>
             <el-table-column prop="orderCount" label="Orders" width="96" align="right" sortable="custom">
@@ -54,10 +58,10 @@
                 <template slot-scope="s">
                     <el-button size="mini" type="text" @click="openEdit(s.row)">{{ canEdit ? 'Edit' : 'Details' }}</el-button>
                     <el-button v-if="canEdit && s.row.id && !s.row.orderCount" size="mini" type="text" class="iv-del"
-                        title="No order uses this vendor" @click="remove(s.row)">Delete</el-button>
+                        title="No order uses this company" @click="remove(s.row)">Delete</el-button>
                 </template>
             </el-table-column>
-            <template slot="empty"><span>{{ all.length ? 'No vendors match.' : 'No vendors yet.' }}</span></template>
+            <template slot="empty"><span>{{ all.length ? 'No companies match.' : 'No companies yet.' }}</span></template>
         </el-table>
 
         <div class="iv-pager">
@@ -67,12 +71,12 @@
         </div>
 
         <!-- Add a vendor, or view / edit one -->
-        <el-dialog :title="row ? row.name : 'New Vendor'" :visible.sync="visible" width="660px" top="6vh"
+        <el-dialog :title="row ? row.name : 'New Company'" :visible.sync="visible" width="660px" top="6vh"
             append-to-body :close-on-click-modal="false">
             <el-form :model="form" label-width="122px" size="small" :disabled="!canEdit" class="iv-form" @submit.native.prevent>
-                <div class="iv-sec">Vendor Info</div>
-                <el-form-item label="Vendor Name" required>
-                    <el-input v-model="form.name" maxlength="200" :disabled="nameLocked" placeholder="Vendor name" />
+                <div class="iv-sec">Company Info</div>
+                <el-form-item label="Company Name" required>
+                    <el-input v-model="form.name" maxlength="200" :disabled="nameLocked" placeholder="Company name" />
                     <div v-if="nameLocked" class="iv-hint">Its orders use this name, so it can't change.</div>
                 </el-form-item>
                 <el-form-item label="Address">
@@ -87,8 +91,8 @@
                     <el-form-item label="Mobile"><el-input v-model="form.mobile" maxlength="60" placeholder="Mobile" /></el-form-item>
                 </div>
                 <el-form-item label="Default">
-                    <el-checkbox v-model="form.isDefault">Default vendor for new orders</el-checkbox>
-                    <div class="iv-hint">Sales Orders → New Order starts with this vendor, unless the customer has its own (InFlow → Customer). One vendor at a time.</div>
+                    <el-checkbox v-model="form.isDefault">Default company for new orders</el-checkbox>
+                    <div class="iv-hint">Sales Orders → New Order starts with this company, unless the customer has its own (InFlow → Customer). One company at a time.</div>
                 </el-form-item>
 
                 <div class="iv-sec">Bank Detail</div>
@@ -105,13 +109,13 @@
                     <el-form-item label="ACC"><el-input v-model="form.acc" maxlength="40" placeholder="Account number" /></el-form-item>
                 </div>
                 <div class="iv-note">
-                    These details are printed on the invoices the dashboard makes for this vendor's orders (orders without an InFlow PDF{{ row && row.generatedCount ? ` — ${row.generatedCount} so far` : '' }}).
+                    These details are printed on the invoices the dashboard makes for this company's orders (orders without an InFlow PDF{{ row && row.generatedCount ? ` — ${row.generatedCount} so far` : '' }}).
                     A blank field is left off.
                 </div>
             </el-form>
             <span slot="footer">
                 <el-button size="small" @click="visible = false">{{ canEdit ? 'Cancel' : 'Close' }}</el-button>
-                <el-button v-if="canEdit" type="primary" size="small" :loading="saving" @click="save">{{ row ? 'Save' : 'Add Vendor' }}</el-button>
+                <el-button v-if="canEdit" type="primary" size="small" :loading="saving" @click="save">{{ row ? 'Save' : 'Add Company' }}</el-button>
             </span>
         </el-dialog>
 
@@ -189,7 +193,7 @@ export default {
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 this.all = r.rows || []
             } catch (e) {
-                this.fail(e, 'Failed to load vendors')
+                this.fail(e, 'Failed to load companies')
             } finally {
                 this.loading = false
             }
@@ -211,17 +215,21 @@ export default {
             const check = m.testOk === false ? ' · the last check failed' : ''
             return 'Invoices are emailed from ' + from + ' · ' + m.host + ':' + m.port + check
         },
+        userMailsTitle(list) {
+            return 'Own mailbox: ' + list.map(x => x.user + ' <' + x.email + '>').join(', ')
+        },
         openEmail(row) {
             this.emailRow = row
             this.emailVisible = true
         },
         // saved, checked or removed: the row shows it at once (a vendor only
         // its orders knew has its record now)
-        onEmailSaved({ id, mail }) {
+        onEmailSaved({ id, mail, userMails }) {
             const row = this.emailRow
             if (!row) return
             if (id && !row.id) this.$set(row, 'id', id)
             this.$set(row, 'mail', mail)
+            if (userMails) this.$set(row, 'userMails', userMails)
         },
         openNew() {
             this.row = null
@@ -237,7 +245,7 @@ export default {
             const f = this.form
             const data = FIELDS.reduce((o, k) => { o[k] = String(f[k] || '').trim(); return o }, {})
             const name = String(f.name || '').replace(/\s+/g, ' ').trim()
-            if (!name) { this.$message.warning("Type the vendor's name."); return }
+            if (!name) { this.$message.warning("Type the company's name."); return }
             if (data.email && data.email.indexOf('@') < 1) {
                 this.$message.warning("That email address doesn't look right.")
                 return
@@ -253,26 +261,26 @@ export default {
                 const r = create ? await createInflowVendor(data) : await updateInflowVendor(this.row.id, data)
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 const saved = (r.vendor && r.vendor.name) || name
-                this.$message.success(isNew ? `Vendor ${saved} added` : `${saved} saved`)
+                this.$message.success(isNew ? `Company ${saved} added` : `${saved} saved`)
                 this.visible = false
                 this.load()
             } catch (e) {
-                this.fail(e, 'Failed to save the vendor')
+                this.fail(e, 'Failed to save the company')
             } finally {
                 this.saving = false
             }
         },
         remove(row) {
-            this.$confirm(`Delete the vendor "${row.name}"? Its details are removed for good.`, 'Delete vendor', {
+            this.$confirm(`Delete the company "${row.name}"? Its details are removed for good.`, 'Delete company', {
                 type: 'warning', confirmButtonText: 'Delete', cancelButtonText: 'Cancel'
             }).then(async () => {
                 try {
                     const r = await deleteInflowVendor(row.id)
                     if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
-                    this.$message.success('Vendor deleted')
+                    this.$message.success('Company deleted')
                     this.load()
                 } catch (e) {
-                    this.fail(e, 'Failed to delete the vendor')
+                    this.fail(e, 'Failed to delete the company')
                 }
             }).catch(() => {})
         },
@@ -303,6 +311,8 @@ export default {
 .iv-mail-ok { color: #67C23A; }
 .iv-mail-warn { color: #E6A23C; }
 .iv-mail-setup { padding: 0; }
+.iv-mail-users { cursor: pointer; color: #909399; font-size: 12px; margin-left: 8px; }
+.iv-mail-users:hover { color: #409EFF; }
 .iv-sec { font-weight: 600; font-size: 13px; color: #303133; margin: 4px 0 12px; padding-bottom: 6px; border-bottom: 1px solid #ebeef5; }
 .iv-sec:not(:first-child) { margin-top: 20px; }
 .iv-form ::v-deep .el-form-item { margin-bottom: 14px; }

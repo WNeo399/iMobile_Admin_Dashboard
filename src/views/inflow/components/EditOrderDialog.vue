@@ -83,7 +83,6 @@
             </el-table>
             <div class="eo-add" @click="add(true)">
                 <i class="el-icon-plus" /> Add line
-                <span class="eo-dim">— Enter in the last Unit Price adds one too</span>
             </div>
             <div v-if="removed.length" class="eo-removed">
                 <i class="el-icon-delete" /> {{ removed.length }} line{{ removed.length === 1 ? '' : 's' }} removed:
@@ -94,6 +93,17 @@
             <div class="eo-foot">
                 <div class="eo-foot-left" />
                 <div class="eo-totals">
+                    <!-- the order's discount rate: every line less this much (2026-12-31) -->
+                    <div class="eo-tot-row">
+                        <span>Discount</span>
+                        <span class="eo-ship">
+                            <span v-if="totals.discountAmount" class="eo-disc-amt">−{{ money(totals.discountAmount) }}</span>
+                            <el-input v-model="discount" size="mini" class="eo-disc-input" :class="{ 'eo-ship-bad': discWrong }"
+                                placeholder="0" @focus="$event.target.select()">
+                                <template slot="append">%</template>
+                            </el-input>
+                        </span>
+                    </div>
                     <div class="eo-tot-row"><span>Subtotal</span><span><span v-if="totals.subtotal !== was.subtotal" class="eo-tot-was">{{ money(was.subtotal) }}</span>{{ money(totals.subtotal) }}</span></div>
                     <!-- shipping cost, ex GST like the prices (2026-12-31) -->
                     <div class="eo-tot-row">
@@ -126,7 +136,7 @@
 
 <script>
 import { updateInflowOrderLines, getInflowCustomerPrices } from '@/api/inflow'
-import { editRow, rowBlank, rowHasName, rowError, rowState, rowSub, rowPrice, qtyBad, priceBad, lineNum, round2, linesPayload, totalsOf, shipNum, shipBad, shipText } from '@/utils/inflowOrderLines'
+import { editRow, rowBlank, rowHasName, rowError, rowState, rowSub, rowPrice, qtyBad, priceBad, lineNum, round2, linesPayload, totalsOf, shipNum, shipBad, shipText, discNum, discBad, discText } from '@/utils/inflowOrderLines'
 import QtyStepper from './QtyStepper'
 
 export default {
@@ -141,14 +151,21 @@ export default {
     },
     data() {
         return {
-            rows: [], removed: [], includeTax: true, taxWas: true, shipping: '', saving: false
+            rows: [], removed: [], includeTax: true, taxWas: true, shipping: '', discount: '', saving: false
         }
     },
+    watch: {
+        // a line filled in gets an empty one under it, ready to type (user 2026-12-31)
+        needsLine(v) { if (v && this.visible) this.rows.push(editRow()) }
+    },
     computed: {
+        needsLine() { return !this.rows.length || !rowBlank(this.rows[this.rows.length - 1]) },
         hasDispatch() { return !!(this.order && this.order.dispatchLinked) },
         liveRows() { return this.rows.filter(r => !rowBlank(r)) },
         units() { return this.liveRows.reduce((s, r) => s + lineNum(r.quantity), 0) },
-        totals() { return totalsOf(this.rows, this.includeTax, this.shipping) },
+        totals() { return totalsOf(this.rows, this.includeTax, this.shipping, this.discount) },
+        discWrong() { return discBad(this.discount) },
+        discChanged() { return this.totals.discountPercent !== discNum((this.order || {}).discountPercent) },
         was() {
             const o = this.order || {}
             return { subtotal: round2(o.subtotal || 0), shippingCost: shipNum(o.shippingCost), tax: round2(o.tax || 0), totalAmount: round2(o.totalAmount || 0) }
@@ -159,9 +176,9 @@ export default {
         added() { return this.liveRows.filter(r => !r.from).length },
         changedRows() { return this.liveRows.filter(r => rowState(r) === 'changed').length },
         dirty() {
-            return !!(this.added || this.changedRows || this.removed.length || this.includeTax !== this.taxWas || this.shipChanged)
+            return !!(this.added || this.changedRows || this.removed.length || this.includeTax !== this.taxWas || this.shipChanged || this.discChanged)
         },
-        canSave() { return !!this.order && !this.saving && this.liveRows.length > 0 && !this.badRows && !this.shipWrong && this.dirty },
+        canSave() { return !!this.order && !this.saving && this.liveRows.length > 0 && !this.badRows && !this.shipWrong && !this.discWrong && this.dirty },
         changeNote() {
             if (this.badRows) return `${this.badRows} line${this.badRows === 1 ? ' needs' : 's need'} fixing`
             const bits = []
@@ -169,6 +186,7 @@ export default {
             if (this.changedRows) bits.push(`${this.changedRows} changed`)
             if (this.removed.length) bits.push(`${this.removed.length} removed`)
             if (this.shipChanged) bits.push('shipping changed')
+            if (this.discChanged) bits.push('discount changed')
             return bits.length ? bits.join(' · ') : 'No changes yet'
         },
         removedNames() {
@@ -179,11 +197,12 @@ export default {
     methods: {
         reset() {
             const o = this.order || {}
-            this.rows = (o.lineItems || []).map(li => editRow(li))
-            if (!this.rows.length) this.rows.push(editRow())
+            // the order's lines, and an empty one under them ready to type
+            this.rows = (o.lineItems || []).map(li => editRow(li)).concat([editRow()])
             this.removed = []
             // GST as the order has it; nothing priced yet → on, like New Order
             this.shipping = shipText(o.shippingCost)
+            this.discount = discText(o.discountPercent)
             this.includeTax = this.taxWas = Number(o.tax) !== 0 || !(Number(o.subtotal) + shipNum(o.shippingCost))
             this.saving = false
         },
@@ -234,7 +253,14 @@ export default {
         // Enter: the next line's price; on the last line, a new line
         onPriceEnter(i) {
             if (i === this.rows.length - 1) this.add(true)
-            else this.focusPrice(i + 1)
+            else if (rowBlank(this.rows[i + 1])) {
+                // the empty line under it: start at its description
+                this.$nextTick(() => {
+                    const t = this.$refs.table
+                    const el = t && t.$el ? t.$el.querySelectorAll('.eo-desc input')[i + 1] : null
+                    if (el) el.focus()
+                })
+            } else this.focusPrice(i + 1)
         },
         // A product picked in the SKU column fills the SKU and the description;
         // a line with no price yet takes the customer's price-list price.
@@ -266,6 +292,7 @@ export default {
                     lines: linesPayload(this.rows),
                     includeTax: this.includeTax,
                     shippingCost: this.totals.shippingCost,
+                    discountPercent: this.totals.discountPercent,
                 })
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                 this.$emit('saved', r)
@@ -327,6 +354,11 @@ export default {
 }
 .eo-ship { display: inline-flex; align-items: center; }
 .eo-ship-input { width: 124px; }
+.eo-disc-input { width: 92px; }
+.eo-disc-input ::v-deep .el-input__inner { text-align: right; }
+.eo-disc-input ::v-deep .el-input__inner:focus { border-color: #409EFF; }
+.eo-disc-input ::v-deep .el-input-group__append { padding: 0 8px; }
+.eo-disc-amt { color: #F56C6C; margin-right: 10px; }
 .eo-ship-input ::v-deep .el-input__inner { text-align: right; }
 .eo-ship-input ::v-deep .el-input__inner:focus { border-color: #409EFF; }
 .eo-ship-input ::v-deep .el-input-group__prepend { padding: 0 8px; }

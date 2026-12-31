@@ -857,6 +857,8 @@ export const moduleRoutes = [
       },
       {
         path: "owingStocks",
+        // off the side menu (user 2026-12-31) — the page still opens by its address
+        hidden: true,
         component: (resolve) => require(["@/views/inflow/owingStocks"], resolve),
         name: "InflowOwingStocks",
         meta: {
@@ -867,6 +869,8 @@ export const moduleRoutes = [
       },
       {
         path: "skuMapping",
+        // off the side menu (user 2026-12-31) — the page still opens by its address
+        hidden: true,
         component: (resolve) => require(["@/views/inflow/skuMapping"], resolve),
         name: "InflowSkuMapping",
         meta: {
@@ -893,7 +897,7 @@ export const moduleRoutes = [
         component: (resolve) => require(["@/views/inflow/vendors"], resolve),
         name: "InflowVendors",
         meta: {
-          title: "Vendor",
+          title: "Company",
           icon: "el-icon-office-building",
           permissions: ["inflow:order:view"]
         }

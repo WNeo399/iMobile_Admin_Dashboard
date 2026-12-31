@@ -25,12 +25,15 @@
                     <el-option v-for="d in termDays" :key="d" :label="d + ' days'" :value="d" />
                 </el-select>
             </el-form-item>
-            <el-form-item label="Default Vendor">
+            <el-form-item label="Discount">
+                <el-input v-model="form.discountPercent" maxlength="6" placeholder="0" class="nc-disc"><template slot="append">%</template></el-input>
+            </el-form-item>
+            <el-form-item label="Default Company">
                 <el-select v-model="form.defaultVendor" clearable filterable class="nc-full"
-                    :placeholder="generalVendor ? generalVendor + ' (default)' : 'No default vendor'">
+                    :placeholder="generalVendor ? generalVendor + ' (default)' : 'No default company'">
                     <el-option v-for="v in vendorOptions" :key="v" :label="v" :value="v" />
                 </el-select>
-                <div class="nc-hint">The supplier New Order starts with for this customer. Left blank, it is {{ generalVendor ? 'the default vendor, ' + generalVendor : 'the vendor marked Default on InFlow → Vendor' }}.</div>
+                <div class="nc-hint">The company New Order starts with for this customer. Left blank, it is {{ generalVendor ? 'the default company, ' + generalVendor : 'the company marked Default on InFlow → Company' }}.</div>
             </el-form-item>
             <el-form-item label="Address">
                 <el-input v-model="form.address" type="textarea" :rows="2" maxlength="500" placeholder="Address" />
@@ -48,7 +51,7 @@
 
 <script>
 import { createInflowCustomer } from '@/api/inflow'
-import { PAYMENT_TERM_DAYS } from '@/utils/inflowOrderLines'
+import { PAYMENT_TERM_DAYS, discNum, discBad } from '@/utils/inflowOrderLines'
 
 // The four Zoho Inventory price lists (the backend's CUSTOMER_PRICE_LISTS).
 const PRICE_LISTS = [
@@ -57,7 +60,7 @@ const PRICE_LISTS = [
     { key: 'svip', label: 'SVIP' },
     { key: 'wholesale', label: 'Wholesale' }
 ]
-const BLANK = { name: '', phone: '', email: '', address: '', remark: '', priceList: '', defaultVendor: '', paymentTermDays: '' }
+const BLANK = { name: '', phone: '', email: '', address: '', remark: '', priceList: '', defaultVendor: '', paymentTermDays: '', discountPercent: '' }
 
 export default {
     name: 'InflowNewCustomerDialog',
@@ -81,6 +84,7 @@ export default {
         async save() {
             if (this.saving) return
             const f = this.form
+            if (discBad(f.discountPercent)) { this.$message.warning('The discount is a percentage from 0 to 100.'); return }
             const data = {
                 name: String(f.name || '').replace(/\s+/g, ' ').trim(),
                 phone: String(f.phone || '').trim(),
@@ -89,6 +93,7 @@ export default {
                 remark: String(f.remark || '').trim(),
                 priceList: f.priceList || '',
                 paymentTermDays: f.paymentTermDays || '',
+                discountPercent: discNum(f.discountPercent),
                 defaultVendor: f.defaultVendor || ''
             }
             if (!data.name) { this.$message.warning("Type the customer's name."); return }
@@ -121,6 +126,7 @@ export default {
 .nc-form ::v-deep .el-form-item { margin-bottom: 14px; }
 .nc-form ::v-deep .el-textarea__inner { font-family: inherit; }
 .nc-pl { width: 200px; }
+.nc-disc { width: 120px; }
 .nc-full { width: 100%; }
 .nc-hint { font-size: 12px; color: #909399; line-height: 1.5; margin-top: 4px; word-break: normal; }
 </style>

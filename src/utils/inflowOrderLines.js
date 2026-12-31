@@ -94,11 +94,38 @@ export const shipBad = (v) => {
 // what the box starts with for an order's stored shipping cost
 export const shipText = (v) => (Number(v) > 0 ? String(round2(v)) : '')
 
-export function totalsOf(rows, includeTax, shipping) {
-    const subtotal = round2(rows.filter(r => !rowBlank(r)).reduce((s, r) => s + rowSub(r), 0))
+// Discount (2026-12-31): a rate in percent — each customer has one, a new
+// order or credit note takes it, and it can be changed on that order. Every
+// line is counted less the discount (as the server does, line by line), so
+// the subtotal, GST and total are after discount. Shipping is not discounted.
+const discRaw = (v) => String(v == null ? '' : v).replace(/%/g, '').trim()
+// what is typed in a Discount box → 0…100 (two decimals); blank or junk → 0
+export function discNum(v) {
+    const t = discRaw(v)
+    const n = t === '' ? 0 : Number(t)
+    return isFinite(n) && n >= 0 && n <= 100 ? round2(n) : 0
+}
+export function discBad(v) {
+    const t = discRaw(v)
+    if (t === '') return false
+    const n = Number(t)
+    return !isFinite(n) || n < 0 || n > 100
+}
+export const discText = (d) => (Number(d) > 0 ? String(round2(d)) : '')
+export const lineTotal = (quantity, unitPrice, discount) =>
+    round2(((Number(quantity) || 0) * (Number(unitPrice) || 0) * (100 - (Number(discount) || 0))) / 100)
+
+// gross = the lines before discount; subtotal = after it
+export function totalsOf(rows, includeTax, shipping, discount) {
+    const live = rows.filter(r => !rowBlank(r))
+    const discountPercent = discNum(discount)
+    const gross = round2(live.reduce((s, r) => s + rowSub(r), 0))
+    const subtotal = discountPercent
+        ? round2(live.reduce((s, r) => s + lineTotal(lineNum(r.quantity), rowPrice(r), discountPercent), 0))
+        : gross
     const shippingCost = shipNum(shipping)
     const tax = includeTax ? round2((subtotal + shippingCost) * 0.1) : 0
-    return { subtotal, shippingCost, tax, totalAmount: round2(subtotal + shippingCost + tax) }
+    return { gross, discountPercent, discountAmount: round2(gross - subtotal), subtotal, shippingCost, tax, totalAmount: round2(subtotal + shippingCost + tax) }
 }
 
 // One entry of the order's lineEdits, in words: "1 line added, 2 changed".
@@ -110,6 +137,7 @@ export function editSummary(e) {
     if (n(e.removed)) bits.push(`${n(e.removed)} removed`)
     if (n(e.changed)) bits.push(`${n(e.changed)} changed`)
     if (e.shippingCost) bits.push('shipping cost changed')
+    if (e.discountPercent) bits.push(`discount ${e.discountPercent.from || 0}% → ${e.discountPercent.to || 0}%`)
     if (e.invoiced) bits.push('marked as invoiced')
     if (!bits.length) bits.push('GST changed')
     return bits.join(', ')

@@ -4,10 +4,10 @@
              the default vendor to start with — or all of them. -->
         <div class="io-vhead">
             <el-dropdown trigger="click" placement="bottom-start" @command="pickVendor">
-                <span class="io-vhead-name" title="Switch vendor">{{ query.vendor || "All vendors" }}<i class="el-icon-arrow-down io-vhead-arrow" /></span>
+                <span class="io-vhead-name" title="Switch company">{{ query.vendor || "All companies" }}<i class="el-icon-arrow-down io-vhead-arrow" /></span>
                 <el-dropdown-menu slot="dropdown" class="io-vhead-menu">
                     <el-dropdown-item v-for="v in vendorChoices" :key="v" :command="v" :class="{ 'is-current': v === query.vendor }">{{ v }}</el-dropdown-item>
-                    <el-dropdown-item command="" divided :class="{ 'is-current': !query.vendor }">All vendors</el-dropdown-item>
+                    <el-dropdown-item command="" divided :class="{ 'is-current': !query.vendor }">All companies</el-dropdown-item>
                 </el-dropdown-menu>
             </el-dropdown>
         </div>
@@ -187,9 +187,9 @@
                         </div>
                     </div>
 
-                    <el-descriptions :column="detail.status === 'credit' ? 4 : 5" size="small" direction="vertical" :colon="false" class="io-desc">
+                    <el-descriptions :column="(detail.status === 'credit' ? 4 : 5) + (detail.discountPercent || canChangeDiscount ? 1 : 0)" size="small" direction="vertical" :colon="false" class="io-desc">
                         <el-descriptions-item label="Customer">{{ detail.customerName || '—' }}</el-descriptions-item>
-                        <el-descriptions-item label="Vendor">{{ detail.vendor || '—' }}</el-descriptions-item>
+                        <el-descriptions-item label="Company">{{ detail.vendor || '—' }}</el-descriptions-item>
                         <el-descriptions-item label="Invoice date">{{ dateStr(detail) }}</el-descriptions-item>
                         <el-descriptions-item label="Custom order #">
                             <span v-if="detail.customNumber" class="io-cust-val">{{ detail.customNumber }}</span>
@@ -209,7 +209,13 @@
                                 </el-dropdown-menu>
                             </el-dropdown>
                         </el-descriptions-item>
-                        <el-descriptions-item v-if="detailEmails.length" label="Emailed" :span="5">
+                        <!-- the order's discount rate: its customer's when it was made, changeable while unpaid -->
+                        <el-descriptions-item v-if="detail.discountPercent || canChangeDiscount" label="Discount">
+                            <span v-if="detail.discountPercent" class="io-cust-val io-terms-val">{{ detail.discountPercent }}%</span>
+                            <span v-else class="io-count io-terms-val">—</span>
+                            <el-link v-if="canChangeDiscount" type="primary" :underline="false" class="io-disp-more" :disabled="discSaving" @click="editDiscount">{{ detail.discountPercent ? 'Change' : 'Set' }}</el-link>
+                        </el-descriptions-item>
+                        <el-descriptions-item v-if="detailEmails.length" label="Emailed" :span="6">
                             <div v-for="(l, i) in detailEmails" :key="i" class="io-mail-row">
                                 <i class="el-icon-message io-mailed" /> {{ dateTime(l.at) }} · to {{ l.to }}<template v-if="l.cc">, cc {{ l.cc }}</template><span
                                     v-if="l.by" class="io-count"> · by {{ l.by }}</span>
@@ -264,6 +270,7 @@
                                 <template>{{ money(s.row.unitPrice) }}</template>
                             </template>
                         </el-table-column>
+                        <el-table-column v-if="detail.discountPercent" label="Discount" width="88" align="right"><template slot-scope="s">{{ s.row.discount ? s.row.discount + '%' : '—' }}</template></el-table-column>
                         <el-table-column label="Subtotal" width="120" align="right"><template slot-scope="s">{{ money(s.row.subTotal) }}</template></el-table-column>
                     </el-table>
                     <el-pagination v-if="detail.lineItems && detail.lineItems.length > liPageSize"
@@ -603,7 +610,7 @@
                     <el-table :data="credits" size="mini" border>
                         <el-table-column label="Transaction #" min-width="130"><template slot-scope="s">{{ s.row.invoiceNumber }}</template></el-table-column>
                         <el-table-column label="Date" width="110"><template slot-scope="s">{{ dateStr(s.row) }}</template></el-table-column>
-                        <el-table-column label="Vendor" min-width="140" show-overflow-tooltip><template slot-scope="s">{{ s.row.vendor || '—' }}</template></el-table-column>
+                        <el-table-column label="Company" min-width="140" show-overflow-tooltip><template slot-scope="s">{{ s.row.vendor || '—' }}</template></el-table-column>
                         <el-table-column label="Credit Amount" width="120" align="right"><template slot-scope="s"><span class="io-credit">{{ money(s.row.creditAmount) }}</span></template></el-table-column>
                         <el-table-column label="Available" width="120" align="right"><template slot-scope="s">{{ money(s.row.available) }}</template></el-table-column>
                         <el-table-column label="Credits to Apply" width="160" align="right">
@@ -672,7 +679,7 @@
                     <el-form-item label="Contact"><el-input v-model="invDetail.customer.contact" /></el-form-item>
                     <el-form-item label="Phone"><el-input v-model="invDetail.customer.phone" /></el-form-item>
                 </div>
-                <div class="io-invdet-hint">"Net 30" sets the due date 30 days after the invoice date. Saved for every order of this vendor and customer. A vendor's mobile and bank details are on InFlow → Vendor.</div>
+                <div class="io-invdet-hint">"Net 30" sets the due date 30 days after the invoice date. Saved for every order of this company and customer. A company's mobile and bank details are on InFlow → Company.</div>
             </el-form>
             <span slot="footer">
                 <el-button size="small" @click="invDetailVisible = false">Cancel</el-button>
@@ -708,15 +715,15 @@
                             format="dd/MM/yyyy" value-format="dd/MM/yyyy" :clearable="false" class="io-up-full" />
                     </el-form-item>
                     <el-form-item required>
-                        <span slot="label">Supplier<span v-if="orderVendorNote" class="io-up-lbl-note">{{ orderVendorNote }}</span></span>
+                        <span slot="label">Company<span v-if="orderVendorNote" class="io-up-lbl-note">{{ orderVendorNote }}</span></span>
                         <el-select v-model="createOrderForm.vendor" filterable allow-create default-first-option
-                            placeholder="Pick a supplier — or type a new name" class="io-up-full">
+                            placeholder="Pick a company — or type a new name" class="io-up-full">
                             <el-option v-for="v in filters.vendorOptions" :key="v" :label="v" :value="v" />
                         </el-select>
                     </el-form-item>
                     <el-form-item required>
                         <span slot="label">Customer<el-link type="primary" :underline="false" class="io-up-lbl-link"
-                            title="Add a customer with its phone, email, address, price list and default vendor"
+                            title="Add a customer with its phone, email, address, price list and default company"
                             @click.prevent="openNewCustomer"><i class="el-icon-plus" /> New customer</el-link></span>
                         <el-select v-model="createOrderForm.customerName" filterable allow-create default-first-option
                             placeholder="Pick a customer — or type a new name" class="io-up-full"
@@ -834,7 +841,7 @@
                 </el-table>
                 <div class="io-up-add" @click="addOrderLine(true)">
                     <i class="el-icon-plus" /> Add line
-                    <span class="io-dim">— Enter in Unit Price adds one too · or drop an .xlsx / .csv item list here</span>
+                    <span class="io-dim">— or drop an .xlsx / .csv item list here</span>
                 </div>
             </div>
             <div v-if="createOrderBadRows" class="io-up-warn">
@@ -852,6 +859,17 @@
                 </div>
                 <!-- Invoice-style totals column. -->
                 <div class="io-up-totals">
+                    <!-- the discount rate: the customer's own, changeable for this order (2026-12-31) -->
+                    <div class="io-up-tot-row">
+                        <span>Discount</span>
+                        <span class="io-disc">
+                            <span v-if="createOrderDiscountAmount" class="io-disc-amt">−{{ money(createOrderDiscountAmount) }}</span>
+                            <el-input v-model="createOrderForm.discountPercent" size="mini" class="io-disc-input" :class="{ 'io-price-bad': createOrderDiscBad }"
+                                placeholder="0" @focus="$event.target.select()">
+                                <template slot="append">%</template>
+                            </el-input>
+                        </span>
+                    </div>
                     <div class="io-up-tot-row"><span>Subtotal</span><span>{{ money(createOrderSubtotal) }}</span></div>
                     <!-- shipping cost, ex GST like the prices (2026-12-31) -->
                     <div class="io-up-tot-row">
@@ -889,7 +907,7 @@
 </template>
 
 <script>
-import { getInflowOrders, getInflowOrder, deleteInflowOrder, updateInflowOrderRemark, createInflowOrder, getInflowNextOrderNumber, updateInflowCustomNumber, updateInflowPaymentTerms, recordInflowPayment, deleteInflowPayment, getInflowFilters, getInflowOrderCredits, getInflowOrderDispatch, getInflowOrderPickSheet, resolveInflowSkuMap, createInflowDispatchUpload, updateInflowInvoiceNumber, updateInflowInvoiceDetails, updateInflowOrderPrices, getInflowCustomerPrices } from '@/api/inflow'
+import { getInflowOrders, getInflowOrder, deleteInflowOrder, updateInflowOrderRemark, createInflowOrder, getInflowNextOrderNumber, updateInflowCustomNumber, updateInflowPaymentTerms, updateInflowOrderDiscount, recordInflowPayment, deleteInflowPayment, getInflowFilters, getInflowOrderCredits, getInflowOrderDispatch, getInflowOrderPickSheet, resolveInflowSkuMap, createInflowDispatchUpload, updateInflowInvoiceNumber, updateInflowInvoiceDetails, updateInflowOrderPrices, getInflowCustomerPrices } from '@/api/inflow'
 import invoicePdfMixin from './invoicePdfMixin'
 import { inflowInvoiceNumberText } from '@/utils/inflowInvoicePdf'
 import NewCustomerDialog from './components/NewCustomerDialog'
@@ -899,7 +917,7 @@ import QtyStepper from './components/QtyStepper'
 import RemarkSection from './components/RemarkSection'
 import { buildPackingListPdf, packingListFileName } from '@/utils/dispatchPackingListPdf'
 import { buildPickSheetPdf, pickSheetFileName } from '@/utils/orderPickSheetPdf'
-import { editSummary, NEW_QTY, shipNum, shipBad, PAYMENT_TERM_DAYS } from '@/utils/inflowOrderLines'
+import { editSummary, NEW_QTY, shipNum, shipBad, PAYMENT_TERM_DAYS, discNum, discBad, discText, lineTotal } from '@/utils/inflowOrderLines'
 import { searchProducts } from '@/api/zoho/products/product'
 
 export default {
@@ -918,9 +936,9 @@ export default {
             // the vendor heading was changed by hand (the default no longer applies)
             vendorPicked: false,
             // defaultVendor / customerVendors: the vendor New Order starts with
-            filters: { customers: [], vendors: [], vendorOptions: [], defaultVendor: '', customerVendors: {}, customerTerms: {} },
+            filters: { customers: [], vendors: [], vendorOptions: [], defaultVendor: '', customerVendors: {}, customerTerms: {}, customerDiscounts: {} },
             // payment terms, in days; the ones New Order filled in by itself
-            termDays: PAYMENT_TERM_DAYS, termsSaving: false, createOrderAutoTerms: '',
+            termDays: PAYMENT_TERM_DAYS, termsSaving: false, createOrderAutoTerms: '', discSaving: false, createOrderAutoDiscount: '',
             dateRange: [],
             query: {
                 page: 1, pageSize: 25,
@@ -954,7 +972,7 @@ export default {
             createRows: [], createLoading: false, creatingDispatch: false,
             // Upload Order dialog — create a sales order from a spreadsheet.
             createOrderVisible: false, createOrderSaving: false, createOrderDragging: false,
-            createOrderForm: { customNumber: '', vendor: '', customerName: '', invoiceDate: '', includeTax: true, shippingCost: '', remark: '', paymentTermDays: '' },
+            createOrderForm: { customNumber: '', vendor: '', customerName: '', invoiceDate: '', includeTax: true, shippingCost: '', remark: '', paymentTermDays: '', discountPercent: '' },
             createOrderRows: [], createOrderSkipped: 0, createOrderFileName: '',
             // The suggested (next ISO-) order number, and the supplier the
             // form itself put in — both stay "auto" until typed over.
@@ -964,6 +982,10 @@ export default {
             // The picked customer's price list ({ key, label } or null)
             createOrderPriceList: null, createOrderPricesLoading: false
         }
+    },
+    watch: {
+        // a line filled in gets an empty one under it, ready to type (user 2026-12-31)
+        createOrderNeedsLine(v) { if (v && this.createOrderVisible) this.createOrderRows.push(this.newOrderLine()) }
     },
     computed: {
         // What this user may do, as conditions in the template — not v-hasPermi:
@@ -1040,6 +1062,11 @@ export default {
             const o = this.detail
             return !!o && o.status === 'unpaid' && !(o.payments || []).length && !(Number(o.totalAmount) < 0)
         },
+        // a dashboard-made order with no payment: its discount rate can change
+        canChangeDiscount() {
+            const o = this.detail
+            return !!o && this.canCreate && o.source === 'upload' && o.status === 'unpaid' && !(o.payments || []).length && !(Number(o.totalAmount) < 0)
+        },
         priceChangedCount() {
             return this.priceRows.filter(r => this.priceChangedRow(r)).length
         },
@@ -1079,12 +1106,27 @@ export default {
         createOrderHasContent() {
             return this.createOrderRows.some(r => !this.lineBlank(r)) || !!this.createOrderFileName
         },
+        // the last line has something in it: an empty one is added under it
+        createOrderNeedsLine() {
+            const rows = this.createOrderRows
+            return !rows.length || !this.lineBlank(rows[rows.length - 1])
+        },
         createOrderQty() {
             return this.createOrderValidRows.reduce((s, r) => s + this.lineNum(r.quantity), 0)
         },
-        createOrderSubtotal() {
+        // the lines before discount
+        createOrderGross() {
             return this.round2(this.createOrderValidRows.reduce((s, r) => s + this.lineSub(r), 0))
         },
+        createOrderDiscount() { return discNum(this.createOrderForm.discountPercent) },
+        createOrderDiscBad() { return discBad(this.createOrderForm.discountPercent) },
+        // …and after it: each line less the rate, as the server counts them
+        createOrderSubtotal() {
+            const d = this.createOrderDiscount
+            if (!d) return this.createOrderGross
+            return this.round2(this.createOrderValidRows.reduce((s, r) => s + lineTotal(this.lineNum(r.quantity), this.round2(this.lineNum(r.unitPrice)), d), 0))
+        },
+        createOrderDiscountAmount() { return this.round2(this.createOrderGross - this.createOrderSubtotal) },
         // the shipping cost, ex GST (an empty box = none)
         createOrderShipping() { return shipNum(this.createOrderForm.shippingCost) },
         createOrderShipBad() { return shipBad(this.createOrderForm.shippingCost) },
@@ -1107,7 +1149,7 @@ export default {
             const cur = String(f.vendor || '').trim()
             if (!cur || cur !== this.createOrderAutoVendor) return ''
             const key = String(f.customerName || '').trim().toLowerCase()
-            return key && (this.filters.customerVendors || {})[key] === cur ? 'this customer\'s default' : 'default vendor'
+            return key && (this.filters.customerVendors || {})[key] === cur ? 'this customer\'s default' : 'default company'
         },
         // Why the payment terms are filled in, while they are still the form's choice.
         orderTermsNote() {
@@ -1117,7 +1159,7 @@ export default {
         canSubmitCreateOrder() {
             const f = this.createOrderForm
             return !!(String(f.vendor || '').trim() &&
-                String(f.customerName || '').trim() && this.createOrderValidRows.length && !this.createOrderBadRows && !this.createOrderShipBad)
+                String(f.customerName || '').trim() && this.createOrderValidRows.length && !this.createOrderBadRows && !this.createOrderShipBad && !this.createOrderDiscBad)
         }
     },
     created() {
@@ -1150,7 +1192,8 @@ export default {
                     this.filters = {
                         customers: r.customers || [], vendors: r.vendors || [], vendorOptions: r.vendorOptions || r.vendors || [],
                         defaultVendor: r.defaultVendor || '', customerVendors: r.customerVendors || {},
-                        customerTerms: r.customerTerms || {}
+                        customerTerms: r.customerTerms || {},
+                        customerDiscounts: r.customerDiscounts || {}
                     }
                     this.filtersLoaded = true
                 }
@@ -1360,7 +1403,7 @@ export default {
         },
         // an unchanged line keeps its own subtotal (a discount on it stays)
         priceSub(r) {
-            return this.priceChangedRow(r) ? this.round2(r.quantity * this.round2(this.priceNum(r))) : r.subFrom
+            return this.priceChangedRow(r) ? lineTotal(r.quantity, this.round2(this.priceNum(r)), (this.detail || {}).discountPercent) : r.subFrom
         },
         priceRowClass({ row }) {
             return this.priceBad(row) ? 'io-price-row-bad' : this.priceChangedRow(row) ? 'io-price-row-changed' : ''
@@ -1847,9 +1890,10 @@ export default {
                 customNumber: '', vendor: '', customerName: '',
                 invoiceDate: `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`,
                 includeTax: true,
-                shippingCost: '', remark: '', paymentTermDays: ''
+                shippingCost: '', remark: '', paymentTermDays: '', discountPercent: ''
             }
             this.createOrderAutoTerms = ''
+            this.createOrderAutoDiscount = ''
             this.createOrderRows = [this.newOrderLine()]
             this.createOrderSkipped = 0
             this.createOrderFileName = ''
@@ -1887,6 +1931,7 @@ export default {
         // The payment terms New Order starts with: the customer's own (InFlow →
         // Customer). Terms picked by hand are left alone.
         applyDefaultTerms() {
+            this.applyDefaultDiscount()
             const f = this.createOrderForm
             const cur = f.paymentTermDays || ''
             if (cur !== this.createOrderAutoTerms) return
@@ -1894,6 +1939,40 @@ export default {
             const d = (key && (this.filters.customerTerms || {})[key]) || ''
             f.paymentTermDays = d
             this.createOrderAutoTerms = d
+        },
+        // The discount New Order starts with: the customer's own rate. One typed
+        // by hand is left alone.
+        applyDefaultDiscount() {
+            const f = this.createOrderForm
+            if (String(f.discountPercent || '') !== this.createOrderAutoDiscount) return
+            const key = String(f.customerName || '').trim().toLowerCase()
+            const d = discText(key && (this.filters.customerDiscounts || {})[key])
+            f.discountPercent = d
+            this.createOrderAutoDiscount = d
+        },
+        // Change this order's discount rate; the customer's stays.
+        editDiscount() {
+            const order = this.detail
+            if (!order || this.discSaving) return
+            this.$prompt('Discount for this order (%)', 'Discount', {
+                inputValue: discText(order.discountPercent), inputPlaceholder: '0',
+                inputValidator: v => !discBad(v) || 'A percentage from 0 to 100',
+                confirmButtonText: 'Save', cancelButtonText: 'Cancel'
+            }).then(async ({ value }) => {
+                this.discSaving = true
+                try {
+                    const r = await updateInflowOrderDiscount(order._id, discNum(value))
+                    if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                    if (r.changed === false) { this.$message.info('Nothing changed'); return }
+                    this.$message.success(r.discountPercent ? `Discount ${r.discountPercent}% — total ${this.money(r.totalAmount)}` : `Discount removed — total ${this.money(r.totalAmount)}`)
+                    this.openDetail(order, this.detailTab)
+                    this.load()
+                } catch (e) {
+                    if (!(e && (e.isAxiosError || typeof e === 'string'))) this.$message.error(this.msg(e, 'Failed to change the discount'))
+                } finally {
+                    this.discSaving = false
+                }
+            }).catch(() => {})
         },
         // Change this order's payment terms ('' = none); the customer's stay.
         async setPaymentTerms(days) {
@@ -1974,7 +2053,9 @@ export default {
             if (c.defaultVendor) customerVendors[name.toLowerCase()] = c.defaultVendor
             const customerTerms = { ...this.filters.customerTerms }
             if (c.paymentTermDays) customerTerms[name.toLowerCase()] = c.paymentTermDays
-            this.filters = { ...this.filters, customers, customerVendors, customerTerms }
+            const customerDiscounts = { ...this.filters.customerDiscounts }
+            if (c.discountPercent) customerDiscounts[name.toLowerCase()] = c.discountPercent
+            this.filters = { ...this.filters, customers, customerVendors, customerTerms, customerDiscounts }
             if (!this.createOrderVisible) return
             this.createOrderForm.customerName = name
             this.onOrderCustomerChange()
@@ -2043,8 +2124,14 @@ export default {
             if (focus) this.focusLastLine()
         },
         // Enter in the last line's Unit Price starts the next line.
+        // Enter in a Unit Price: on to the next line (the empty one under the last)
         onLinePriceEnter(index) {
-            if (index === this.createOrderRows.length - 1) this.addOrderLine(true)
+            if (index === this.createOrderRows.length - 1) { this.addOrderLine(true); return }
+            this.$nextTick(() => {
+                const t = this.$refs.createOrderTable
+                const el = t && t.$el ? t.$el.querySelectorAll('.io-up-desc input')[index + 1] : null
+                if (el) el.focus()
+            })
         },
         focusLastLine() {
             this.$nextTick(() => {
@@ -2155,6 +2242,8 @@ export default {
                     shippingCost: this.createOrderShipping,
                     // '' = no terms for this order (sent always: the form already holds the customer's)
                     paymentTermDays: f.paymentTermDays || '',
+                    // likewise the discount rate (0 = none for this order)
+                    discountPercent: this.createOrderDiscount,
                     tax: this.createOrderTax,
                     remark: String(f.remark || '').trim(),
                     lineItems: this.createOrderValidRows.map(r => ({
@@ -2457,6 +2546,11 @@ export default {
 .io-up-remark ::v-deep .el-textarea__inner { font-family: inherit; font-size: 13px; line-height: 1.5; color: #303133; }
 .io-up-remark ::v-deep .el-textarea__inner:focus { border-color: #409EFF; }
 .io-ship-input { width: 124px; }
+.io-disc { display: inline-flex; align-items: center; }
+.io-disc-amt { color: #F56C6C; margin-right: 10px; }
+.io-disc-input { width: 92px; }
+.io-disc-input ::v-deep .el-input__inner { text-align: right; }
+.io-disc-input ::v-deep .el-input-group__append { padding: 0 8px; }
 .io-ship-input ::v-deep .el-input__inner { text-align: right; }
 .io-ship-input ::v-deep .el-input-group__prepend { padding: 0 8px; }
 .io-up-tot-row {

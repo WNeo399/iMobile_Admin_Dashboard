@@ -35,6 +35,9 @@
             <el-table-column label="Terms" width="86" align="center">
                 <template slot-scope="s"><span v-if="s.row.paymentTermDays">{{ s.row.paymentTermDays }} days</span><span v-else class="ic-muted">—</span></template>
             </el-table-column>
+            <el-table-column label="Discount" width="86" align="center">
+                <template slot-scope="s"><span v-if="s.row.discountPercent">{{ s.row.discountPercent }}%</span><span v-else class="ic-muted">—</span></template>
+            </el-table-column>
             <el-table-column prop="orderCount" label="Orders" width="95" align="right" sortable="custom" />
             <!-- What the customer owes, and the credit (unapplied credit
                  notes) it can still use — as Zoho shows a customer. -->
@@ -86,7 +89,7 @@
                     <b>{{ (detailRow.orderCount || 0).toLocaleString() }}</b>
                 </div>
                 <span class="ic-spacer" />
-                <el-button size="mini" icon="el-icon-document" title="The full statement page: by vendor and date, invoices and the Excel download"
+                <el-button size="mini" icon="el-icon-document" title="The full statement page: by company and date, invoices and the Excel download"
                     @click="viewStatement(detailRow)">View statement</el-button>
             </div>
 
@@ -116,12 +119,15 @@
                                 <el-option v-for="d in termDays" :key="d" :label="d + ' days'" :value="d" />
                             </el-select>
                         </el-form-item>
-                        <el-form-item label="Default Vendor">
+                        <el-form-item label="Discount">
+                            <el-input v-model="detailForm.discountPercent" maxlength="6" placeholder="0" class="ic-disc"><template slot="append">%</template></el-input>
+                        </el-form-item>
+                        <el-form-item label="Default Company">
                             <el-select v-model="detailForm.defaultVendor" clearable filterable class="ic-vendor-select"
-                                :placeholder="generalVendor ? generalVendor + ' (default)' : 'No default vendor'">
+                                :placeholder="generalVendor ? generalVendor + ' (default)' : 'No default company'">
                                 <el-option v-for="v in vendorOptions" :key="v" :label="v" :value="v" />
                             </el-select>
-                            <div class="ic-hint">The vendor Sales Orders → New Order starts with for this customer. Left blank, it is {{ generalVendor ? 'the default vendor, ' + generalVendor : 'the vendor marked Default on InFlow → Vendor' }}.</div>
+                            <div class="ic-hint">The company Sales Orders → New Order starts with for this customer. Left blank, it is {{ generalVendor ? 'the default company, ' + generalVendor : 'the company marked Default on InFlow → Company' }}.</div>
                         </el-form-item>
                         <el-form-item label="Address">
                             <el-input v-model="detailForm.address" type="textarea" :rows="3" maxlength="500" placeholder="Address" />
@@ -139,7 +145,7 @@
                             <el-radio-button v-for="f in orderFilters" :key="f.key" :label="f.key">{{ f.label }}<span class="ic-n">{{ f.count }}</span></el-radio-button>
                         </el-radio-group>
                         <el-input v-model="orderSearch" size="mini" clearable class="ic-tab-search"
-                            placeholder="Invoice # or vendor…" prefix-icon="el-icon-search" @input="orderPage = 1" />
+                            placeholder="Invoice # or company…" prefix-icon="el-icon-search" @input="orderPage = 1" />
                         <span class="ic-spacer" />
                         <span class="ic-meta">
                             {{ shownOrders.length }} of {{ orders.length }} orders ·
@@ -178,7 +184,7 @@
                             </template>
                         </el-table-column>
                         <el-table-column label="Date" width="92"><template slot-scope="s">{{ dateStr(s.row) }}</template></el-table-column>
-                        <el-table-column prop="vendor" label="Vendor" min-width="110" show-overflow-tooltip />
+                        <el-table-column prop="vendor" label="Company" min-width="110" show-overflow-tooltip />
                         <el-table-column label="Items" width="58" align="right"><template slot-scope="s">{{ s.row.lineItemCount == null ? '—' : s.row.lineItemCount }}</template></el-table-column>
                         <!-- a credit note waiting for approval has no paid / balance and is not in the sums -->
                         <el-table-column label="Total" width="100" align="right"><template slot-scope="s"><span :class="{ neg: s.row.totalAmount < 0 && !notMoney(s.row), 'ic-muted': notMoney(s.row) }" :title="s.row.pendingApproval ? 'Waiting for approval — not credit yet' : ''">{{ money(s.row.totalAmount) }}</span></template></el-table-column>
@@ -226,7 +232,7 @@
                                 <el-link type="primary" :underline="false" title="Show this order" @click="showOrder(s.row.invoiceNumber)">{{ s.row.invoiceNumber || '—' }}</el-link>
                             </template>
                         </el-table-column>
-                        <el-table-column prop="vendor" label="Vendor" min-width="120" show-overflow-tooltip />
+                        <el-table-column prop="vendor" label="Company" min-width="120" show-overflow-tooltip />
                         <el-table-column label="Type" min-width="170" show-overflow-tooltip>
                             <template slot-scope="s">
                                 <el-tag v-if="s.row.method === 'credit'" size="mini" type="warning" effect="plain">Credit · {{ s.row.creditNoteNumber || '—' }}</el-tag>
@@ -323,7 +329,7 @@ import {
     getInflowOrder, getInflowPortal, createInflowPortalUser, updateInflowPortalUser, deleteInflowPortalUser,
     getInflowFilters
 } from '@/api/inflow'
-import { PAYMENT_TERM_DAYS } from '@/utils/inflowOrderLines'
+import { PAYMENT_TERM_DAYS, discNum, discBad, discText } from '@/utils/inflowOrderLines'
 import { checkPermi } from '@/utils/permission'
 
 // The four Zoho Inventory price lists (the backend's CUSTOMER_PRICE_LISTS).
@@ -333,7 +339,7 @@ const PRICE_LISTS = [
     { key: 'svip', label: 'SVIP' },
     { key: 'wholesale', label: 'Wholesale' }
 ]
-const BLANK = { name: '', phone: '', email: '', address: '', remark: '', priceList: '', defaultVendor: '', paymentTermDays: '' }
+const BLANK = { name: '', phone: '', email: '', address: '', remark: '', priceList: '', defaultVendor: '', paymentTermDays: '', discountPercent: '' }
 const NO_PAY = { count: 0, cash: 0, creditApplied: 0, availableCredit: 0 }
 const has = (v, q) => String(v || '').toLowerCase().indexOf(q) !== -1
 
@@ -546,7 +552,7 @@ export default {
                 if (!r || !r.success) return
                 this.vendorOptions = r.vendorOptions || r.vendors || []
                 this.generalVendor = r.defaultVendor || ''
-            } catch (e) { /* the box just offers no vendors */ }
+            } catch (e) { /* the box just offers no companies */ }
         },
         openNew() {
             this.detailRow = null
@@ -568,6 +574,7 @@ export default {
                 remark: row.remark || '',
                 priceList: row.priceList || '',
                 paymentTermDays: row.paymentTermDays || '',
+                discountPercent: discText(row.discountPercent),
                 defaultVendor: row.defaultVendor || ''
             }
             this.detailVisible = true
@@ -584,6 +591,7 @@ export default {
         stillOn(name) { return !!this.detailRow && this.detailRow.name === name },
         async saveDetails() {
             const f = this.detailForm
+            if (discBad(f.discountPercent)) { this.$message.warning('The discount is a percentage from 0 to 100.'); return }
             const data = {
                 name: String(f.name || '').replace(/\s+/g, ' ').trim(),
                 phone: String(f.phone || '').trim(),
@@ -592,6 +600,7 @@ export default {
                 remark: String(f.remark || '').trim(),
                 priceList: f.priceList || '',
                 paymentTermDays: f.paymentTermDays || '',
+                discountPercent: discNum(f.discountPercent),
                 defaultVendor: f.defaultVendor || ''
             }
             if (!data.name) { this.$message.warning("Type the customer's name."); return }
@@ -810,6 +819,7 @@ export default {
 .ic-form.is-wide { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; }
 .ic-form.is-wide .ic-full { grid-column: 1 / -1; }
 .ic-pl-select { width: 200px; }
+.ic-disc { width: 120px; }
 .ic-vendor-select { width: 100%; }
 .ic-hint { font-size: 12px; color: #909399; line-height: 1.5; margin-top: 4px; word-break: normal; }
 .ic-tab-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }

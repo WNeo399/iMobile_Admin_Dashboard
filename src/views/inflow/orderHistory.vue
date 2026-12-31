@@ -25,7 +25,7 @@
                 </template>
             </el-table-column>
             <el-table-column label="Date" width="110"><template slot-scope="s">{{ dateStr(s.row) }}</template></el-table-column>
-            <el-table-column label="Vendor" min-width="150" show-overflow-tooltip><template slot-scope="s">{{ s.row.vendor || '—' }}</template></el-table-column>
+            <el-table-column label="Company" min-width="150" show-overflow-tooltip><template slot-scope="s">{{ s.row.vendor || '—' }}</template></el-table-column>
             <el-table-column prop="lineItemCount" label="Items" width="70" align="right"><template slot-scope="s">{{ s.row.lineItemCount == null ? '—' : s.row.lineItemCount }}</template></el-table-column>
             <el-table-column label="Total" width="120" align="right"><template slot-scope="s"><span :class="{ neg: s.row.totalAmount < 0 }">{{ money(s.row.totalAmount) }}</span></template></el-table-column>
             <el-table-column label="Paid" width="110" align="right"><template slot-scope="s">{{ money(s.row.paidAmount) }}</template></el-table-column>
@@ -62,7 +62,7 @@
             <div v-loading="detailLoading">
                 <template v-if="detail">
                     <el-descriptions :column="2" size="small" border class="oh-desc">
-                        <el-descriptions-item label="Vendor">{{ detail.vendor || '—' }}</el-descriptions-item>
+                        <el-descriptions-item label="Company">{{ detail.vendor || '—' }}</el-descriptions-item>
                         <el-descriptions-item label="Invoice date">{{ dateStr(detail) }}</el-descriptions-item>
                         <el-descriptions-item label="Status"><el-tag size="mini" :type="statusTag(detail.status)">{{ statusLabel(detail.status) }}</el-tag></el-descriptions-item>
                         <el-descriptions-item label="Subtotal">{{ money(detail.subtotal) }}</el-descriptions-item>

@@ -12,10 +12,10 @@
              at a time — the default vendor to start with — or all of them. -->
         <div class="cn-vhead">
             <el-dropdown trigger="click" placement="bottom-start" @command="pickVendor">
-                <span class="cn-vhead-name" title="Switch vendor">{{ query.vendor || 'All vendors' }}<i class="el-icon-arrow-down cn-vhead-arrow" /></span>
+                <span class="cn-vhead-name" title="Switch company">{{ query.vendor || 'All companies' }}<i class="el-icon-arrow-down cn-vhead-arrow" /></span>
                 <el-dropdown-menu slot="dropdown" class="io-vhead-menu">
                     <el-dropdown-item v-for="v in vendorChoices" :key="v" :command="v" :class="{ 'is-current': v === query.vendor }">{{ v }}</el-dropdown-item>
-                    <el-dropdown-item command="" divided :class="{ 'is-current': !query.vendor }">All vendors</el-dropdown-item>
+                    <el-dropdown-item command="" divided :class="{ 'is-current': !query.vendor }">All companies</el-dropdown-item>
                 </el-dropdown-menu>
             </el-dropdown>
         </div>
@@ -132,13 +132,19 @@
                         </div>
                     </div>
 
-                    <el-descriptions :column="4" size="small" direction="vertical" :colon="false" class="cn-desc">
+                    <el-descriptions :column="detail.discountPercent || canChangeDiscount ? 5 : 4" size="small" direction="vertical" :colon="false" class="cn-desc">
                         <el-descriptions-item label="Customer">{{ detail.customerName || '—' }}</el-descriptions-item>
-                        <el-descriptions-item label="Vendor">{{ detail.vendor || '—' }}</el-descriptions-item>
+                        <el-descriptions-item label="Company">{{ detail.vendor || '—' }}</el-descriptions-item>
                         <el-descriptions-item label="Date">{{ dateStr(detail) }}</el-descriptions-item>
                         <el-descriptions-item label="Made">{{ detail.madeHere ? 'In the dashboard' + (detail.createdBy ? ' by ' + detail.createdBy : '') : 'In InFlow' }}</el-descriptions-item>
-                        <el-descriptions-item v-if="detail.approvedAt" label="Approved" :span="4">{{ (detail.approvedBy ? 'By ' + detail.approvedBy + ' · ' : '') + dateTime(detail.approvedAt) }}</el-descriptions-item>
-                        <el-descriptions-item v-if="detail.emailedAt" label="Emailed" :span="4">
+                        <!-- the discount rate: its customer's when it was made, changeable while unused -->
+                        <el-descriptions-item v-if="detail.discountPercent || canChangeDiscount" label="Discount">
+                            <span v-if="detail.discountPercent" class="cn-disc-val">{{ detail.discountPercent }}%</span>
+                            <span v-else class="cn-count cn-disc-val">—</span>
+                            <el-link v-if="canChangeDiscount" type="primary" :underline="false" class="cn-disc-link" :disabled="discSaving" @click="editDiscount">{{ detail.discountPercent ? 'Change' : 'Set' }}</el-link>
+                        </el-descriptions-item>
+                        <el-descriptions-item v-if="detail.approvedAt" label="Approved" :span="5">{{ (detail.approvedBy ? 'By ' + detail.approvedBy + ' · ' : '') + dateTime(detail.approvedAt) }}</el-descriptions-item>
+                        <el-descriptions-item v-if="detail.emailedAt" label="Emailed" :span="5">
                             <i class="el-icon-message cn-mailed" /> {{ detail.emailedTo || 'the customer' }} · {{ dateTime(detail.emailedAt) }}
                         </el-descriptions-item>
                     </el-descriptions>
@@ -158,6 +164,7 @@
                         </el-table-column>
                         <el-table-column label="Qty" width="80" align="right"><template slot-scope="s">{{ s.row.quantity }}</template></el-table-column>
                         <el-table-column label="Unit price" width="110" align="right"><template slot-scope="s">{{ money(s.row.unitPrice) }}</template></el-table-column>
+                        <el-table-column v-if="detail.discountPercent" label="Discount" width="88" align="right"><template slot-scope="s">{{ s.row.discount ? s.row.discount + '%' : '—' }}</template></el-table-column>
                         <el-table-column label="Amount" width="120" align="right"><template slot-scope="s">{{ money(s.row.subTotal) }}</template></el-table-column>
                     </el-table>
                     <el-pagination v-if="detail.lineItems.length > liPageSize" small background layout="total, prev, pager, next"
@@ -217,12 +224,13 @@
 
         <new-credit-note-dialog :visible.sync="newVisible" :customers="filters.customers"
             :vendor-options="filters.vendorOptions" :default-vendor="filters.defaultVendor"
-            :customer-vendors="filters.customerVendors" :preset-customer="query.customer" @created="onCreated" />
+            :customer-vendors="filters.customerVendors" :customer-discounts="filters.customerDiscounts" :preset-customer="query.customer" @created="onCreated" />
     </div>
 </template>
 
 <script>
-import { getInflowCreditNotes, getInflowCreditNote, deleteInflowCreditNote, approveInflowCreditNote, updateInflowCreditRemark, getInflowFilters } from '@/api/inflow'
+import { getInflowCreditNotes, getInflowCreditNote, deleteInflowCreditNote, approveInflowCreditNote, updateInflowCreditRemark, updateInflowOrderDiscount, getInflowFilters } from '@/api/inflow'
+import { discBad, discNum, discText } from '@/utils/inflowOrderLines'
 import { inflowInvoiceNumberText } from '@/utils/inflowInvoicePdf'
 import invoicePdfMixin from './invoicePdfMixin'
 import EmailInvoiceDialog from './components/EmailInvoiceDialog'
@@ -243,7 +251,8 @@ export default {
             total: 0,
             // how many credit notes each state holds under the other filters
             stateCounts: null,
-            filters: { customers: [], vendors: [], vendorOptions: [], defaultVendor: '', customerVendors: {} },
+            filters: { customers: [], vendors: [], vendorOptions: [], defaultVendor: '', customerVendors: {}, customerDiscounts: {} },
+            discSaving: false,
             dateRange: [],
             query: {
                 page: 1, pageSize: 25,
@@ -264,6 +273,11 @@ export default {
         // Conditions, not v-hasPermi: that directive takes its element out of
         // the page itself and a later redraw beside it then fails.
         canManage() { return this.holdsPerm('inflow:order:payment') },
+        // a dashboard-made credit note none of which is used yet
+        canChangeDiscount() {
+            const d = this.detail
+            return !!d && this.canManage && !!d.madeHere && !(d.applications || []).length && !(Number(d.appliedAmount) > 0)
+        },
         // approving a Pending credit note has its own permission
         canApprove() { return this.holdsPerm('inflow:credit:approve') },
         canEmail() { return this.holdsPerm('inflow:order:create') || this.holdsPerm('inflow:order:payment') },
@@ -324,7 +338,8 @@ export default {
                 if (r && r.success) {
                     this.filters = {
                         customers: r.customers || [], vendors: r.vendors || [], vendorOptions: r.vendorOptions || r.vendors || [],
-                        defaultVendor: r.defaultVendor || '', customerVendors: r.customerVendors || {}
+                        defaultVendor: r.defaultVendor || '', customerVendors: r.customerVendors || {},
+                        customerDiscounts: r.customerDiscounts || {}
                     }
                 }
             } catch (e) { /* non-fatal */ }
@@ -498,6 +513,30 @@ export default {
             }
         },
         // Save the open credit note's remark ('' removes it) → the saved text.
+        // Change this credit note's discount rate; its customer's stays.
+        editDiscount() {
+            const note = this.detail
+            if (!note || this.discSaving) return
+            this.$prompt('Discount for this credit note (%)', 'Discount', {
+                inputValue: discText(note.discountPercent), inputPlaceholder: '0',
+                inputValidator: v => !discBad(v) || 'A percentage from 0 to 100',
+                confirmButtonText: 'Save', cancelButtonText: 'Cancel'
+            }).then(async ({ value }) => {
+                this.discSaving = true
+                try {
+                    const r = await updateInflowOrderDiscount(note._id, discNum(value))
+                    if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
+                    if (r.changed === false) { this.$message.info('Nothing changed'); return }
+                    this.$message.success(r.discountPercent ? `Discount ${r.discountPercent}% — credit ${this.money(-r.totalAmount)}` : `Discount removed — credit ${this.money(-r.totalAmount)}`)
+                    this.openDetail({ _id: note._id })
+                    this.load()
+                } catch (e) {
+                    this.fail(e, 'Failed to change the discount')
+                } finally {
+                    this.discSaving = false
+                }
+            }).catch(() => {})
+        },
         async saveRemark(text) {
             const note = this.detail
             const r = await updateInflowCreditRemark(note._id, text)
@@ -615,6 +654,8 @@ export default {
 .cn-desc {
     margin-bottom: 2px;
     ::v-deep .el-descriptions-item__label { padding-bottom: 2px; font-size: 12px; color: #909399; font-weight: normal; }
+    .cn-disc-val { margin-right: 8px; }
+    .cn-disc-link { font-size: 12px; vertical-align: baseline; }
     ::v-deep .el-descriptions-item__content { padding-bottom: 8px; color: #303133; word-break: break-word; }
     ::v-deep .el-descriptions-item__cell { vertical-align: top; }
 }

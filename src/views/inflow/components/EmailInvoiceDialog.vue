@@ -10,7 +10,7 @@
                 <el-alert v-if="!info.from.ready" type="warning" :closable="false" show-icon class="ei-alert">
                     <span slot="title">
                         {{ info.from.reason }}
-                        <router-link to="/inflow/vendors" class="ei-link">Open InFlow → Vendor</router-link>
+                        <router-link to="/inflow/vendors" class="ei-link">Open InFlow → Company</router-link>
                     </span>
                 </el-alert>
                 <el-form label-width="88px" size="small" class="ei-form" @submit.native.prevent>
@@ -19,7 +19,7 @@
                             <template v-if="info.from.ready">
                                 <b>{{ info.from.displayName }}</b> &lt;{{ info.from.email }}&gt;
                             </template>
-                            <span v-else class="ei-muted">{{ info.from.vendor || 'No vendor' }} — no email settings</span>
+                            <span v-else class="ei-muted">{{ info.from.vendor || 'No company' }} — no email settings</span>
                         </div>
                     </el-form-item>
                     <el-form-item label="To" required>

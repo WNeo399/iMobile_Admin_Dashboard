@@ -2,12 +2,21 @@
     <!-- A vendor's email settings (user ask 2026-12-29): the mail account the
          invoices of its orders are emailed from — display name, email address,
          server, port, SSL mode, username, password. The password is kept
-         encrypted on the server and never comes back; a blank box keeps it. -->
+         encrypted on the server and never comes back; a blank box keeps it.
+         These are the vendor's DEFAULT settings; "Mailbox of" picks one user
+         instead, who then sends this vendor's invoices from their own
+         mailbox (user ask 2026-12-31). -->
     <el-dialog :title="'Email settings — ' + ((vendor && vendor.name) || '')" :visible="visible" width="580px" top="8vh"
         append-to-body :close-on-click-modal="false" @open="reset" @update:visible="v => $emit('update:visible', v)">
-        <div class="ve-intro">
-            Invoices of this vendor's orders are emailed to the customer from this account
-            (Sales Orders → Email Invoice).
+        <div class="ve-who">
+            <span class="ve-who-label">Mailbox of</span>
+            <el-select v-model="who" size="small" filterable class="ve-who-select" :disabled="saving || testing || removing" @change="loadForm">
+                <el-option label="Default — all users" value="" />
+                <el-option v-for="u in userChoices" :key="u.user" :label="u.username" :value="u.user">
+                    <span>{{ u.username }}</span>
+                    <span v-if="u.mail" class="ve-who-mail"><i class="el-icon-message" /> {{ u.mail }}</span>
+                </el-option>
+            </el-select>
         </div>
         <el-form :model="form" label-width="128px" size="small" :disabled="!canEdit" class="ve-form" @submit.native.prevent>
             <el-form-item label="Display Name">
@@ -64,7 +73,7 @@
 </template>
 
 <script>
-import { createInflowVendor, saveInflowVendorEmail, testInflowVendorEmail, deleteInflowVendorEmail } from '@/api/inflow'
+import { createInflowVendor, saveInflowVendorEmail, testInflowVendorEmail, deleteInflowVendorEmail, listInflowMailUsers } from '@/api/inflow'
 
 const MODE_PORT = { explicit: 587, implicit: 465 }
 const FIELDS = ['displayName', 'email', 'host', 'port', 'sslMode', 'username']
@@ -74,14 +83,21 @@ export default {
     name: 'InflowVendorEmailDialog',
     props: {
         visible: { type: Boolean, default: false },
-        // the vendor's row: { id, name, mail }
+        // the vendor's row: { id, name, mail, userMails }
         vendor: { type: Object, default: null },
         canEdit: { type: Boolean, default: false }
     },
     data() {
         return {
             ports: [587, 465, 25, 2525],
-            // what the server holds (never the password)
+            // whose mailbox is on the form: '' = the vendor's default, else a username
+            who: '',
+            // the staff who can email invoices
+            users: [],
+            // what the server holds: the default, and each user's own
+            defaultMail: {},
+            userMails: [],
+            // what the server holds for the mailbox on the form (never the password)
             saved: {},
             // the record's id once it exists (a vendor only its orders know has none yet)
             vendorId: null,
@@ -94,6 +110,19 @@ export default {
         }
     },
     computed: {
+        // the users, plus anyone who has a mailbox here but is no longer on the list
+        userChoices() {
+            const own = {}
+            this.userMails.forEach(x => { own[x.user] = x.email || '' })
+            const rows = this.users.map(u => ({ user: u.user, username: u.username, mail: own[u.user] || '' }))
+            const known = new Set(rows.map(r => r.user))
+            this.userMails.forEach(x => { if (!known.has(x.user)) rows.push({ user: x.user, username: x.user, mail: x.email || '' }) })
+            return rows
+        },
+        whoName() {
+            const u = this.userChoices.find(x => x.user === this.who)
+            return u ? u.username : this.who
+        },
         dirty() {
             const s = this.saved || {}
             const f = this.form
@@ -108,9 +137,17 @@ export default {
         },
         reset() {
             const v = this.vendor || {}
-            const m = v.mail || {}
-            this.saved = { ...m }
             this.vendorId = v.id || null
+            this.who = ''
+            this.defaultMail = { ...(v.mail || {}) }
+            this.userMails = Array.isArray(v.userMails) ? v.userMails.slice() : []
+            this.loadForm()
+            listInflowMailUsers().then(r => { if (r && Array.isArray(r.users)) this.users = r.users }).catch(() => {})
+        },
+        // the form shows the chosen mailbox
+        loadForm() {
+            const m = (this.who ? this.userMails.find(x => x.user === this.who) : this.defaultMail) || {}
+            this.saved = { ...m }
             this.form = m.host
                 ? { displayName: m.displayName || '', email: m.email || '', host: m.host || '', port: m.port || 587, sslMode: m.sslMode || 'explicit', username: m.username || '', password: '' }
                 : this.blank()
@@ -143,6 +180,13 @@ export default {
             const other = m === 'explicit' ? MODE_PORT.implicit : MODE_PORT.explicit
             if (this.form.port === other) this.form.port = MODE_PORT[m]
         },
+        // what a save / check / remove answered: kept here and shown on the row
+        took(r) {
+            if (Array.isArray(r.userMails)) this.userMails = r.userMails
+            if (!this.who) this.defaultMail = { ...r.mail }
+            this.saved = { ...r.mail }
+            this.$emit('saved', { id: this.vendorId, mail: this.defaultMail, userMails: this.userMails })
+        },
         async save() {
             const f = this.form
             const data = {
@@ -167,21 +211,20 @@ export default {
                     if (!c || c.success === false || !c.vendor) throw new Error((c && c.message) || 'Failed')
                     this.vendorId = c.vendor.id
                 }
-                const r = await saveInflowVendorEmail(this.vendorId, data)
+                const who = this.who
+                const r = await saveInflowVendorEmail(this.vendorId, data, who)
                 if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
-                this.saved = { ...r.mail }
+                this.took(r)
                 this.form.password = ''
                 this.form.username = r.mail.username || data.username
-                this.$emit('saved', { id: this.vendorId, mail: r.mail })
                 // then sign in to the mail server (sends nothing), so a wrong
                 // password shows now and not when an invoice is sent
-                const t = await testInflowVendorEmail(this.vendorId, {}).catch(() => null)
+                const t = await testInflowVendorEmail(this.vendorId, {}, who).catch(() => null)
                 if (t && t.success !== false) {
-                    this.saved = { ...t.mail }
+                    this.took(t)
                     this.result = t.ok
                         ? { ok: true, text: 'Saved. ' + t.message + ' — ready to send invoices.' }
                         : { ok: false, text: 'Saved, but the sign-in check failed: ' + t.message }
-                    this.$emit('saved', { id: this.vendorId, mail: t.mail })
                 } else {
                     this.result = { ok: false, text: 'Saved, but the sign-in check could not be run. Use Send test email to check it.' }
                 }
@@ -202,13 +245,12 @@ export default {
                 this.testing = true
                 this.result = null
                 try {
-                    const t = await testInflowVendorEmail(this.vendorId, { to: String(value || '').trim() })
+                    const t = await testInflowVendorEmail(this.vendorId, { to: String(value || '').trim() }, this.who)
                     if (!t || t.success === false) throw new Error((t && t.message) || 'Failed')
-                    this.saved = { ...t.mail }
+                    this.took(t)
                     this.result = t.ok
                         ? { ok: true, text: t.message + ' — check that it arrived.' }
                         : { ok: false, text: 'The test email was not sent: ' + t.message }
-                    this.$emit('saved', { id: this.vendorId, mail: t.mail })
                 } catch (e) {
                     this.fail(e, 'Failed to send the test email')
                 } finally {
@@ -217,18 +259,22 @@ export default {
             }).catch(() => {})
         },
         remove() {
+            const who = this.who
             this.$confirm(
-                `Remove the email settings of "${this.vendor.name}"? Its saved password is deleted, and invoices of its orders can't be emailed until it is set up again.`,
+                who
+                    ? `Remove ${this.whoName}'s own mailbox for "${this.vendor.name}"? Its saved password is deleted, and ${this.whoName} sends from the company's default account again.`
+                    : `Remove the email settings of "${this.vendor.name}"? Its saved password is deleted, and invoices of its orders can't be emailed until it is set up again.`,
                 'Remove email settings',
                 { type: 'warning', confirmButtonText: 'Remove', cancelButtonText: 'Cancel' }
             ).then(async () => {
                 this.removing = true
                 try {
-                    const r = await deleteInflowVendorEmail(this.vendorId)
+                    const r = await deleteInflowVendorEmail(this.vendorId, who)
                     if (!r || r.success === false) throw new Error((r && r.message) || 'Failed')
                     this.$message.success('Email settings removed')
-                    this.$emit('saved', { id: this.vendorId, mail: r.mail })
-                    this.$emit('update:visible', false)
+                    this.took(r)
+                    // a user's mailbox removed: back on the default, the window stays
+                    if (who) { this.who = ''; this.loadForm() } else this.$emit('update:visible', false)
                 } catch (e) {
                     this.fail(e, 'Failed to remove the email settings')
                 } finally {
@@ -247,7 +293,10 @@ export default {
 </script>
 
 <style lang="scss" scoped>
-.ve-intro { font-size: 12px; color: #909399; line-height: 1.6; margin: -8px 0 14px; }
+.ve-who { display: flex; align-items: center; margin: -8px 0 16px; padding-bottom: 14px; border-bottom: 1px solid #ebeef5; }
+.ve-who-label { width: 116px; padding-right: 12px; text-align: right; font-size: 14px; color: #606266; flex: none; }
+.ve-who-select { flex: 1; }
+.ve-who-mail { float: right; color: #909399; font-size: 12px; margin-left: 16px; }
 .ve-form ::v-deep .el-form-item { margin-bottom: 14px; }
 .ve-two { display: grid; grid-template-columns: 1fr 1.25fr; column-gap: 8px; }
 .ve-full { width: 100%; }

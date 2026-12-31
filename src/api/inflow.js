@@ -31,6 +31,11 @@ export function updateInflowOrderRemark(id, remark) {
   return request({ url: `/inflow/salesorders/${id}/remark`, method: 'put', data: { remark } })
 }
 // One order's payment terms, in days (10 / 15 / 30 / 60); '' = none
+// Change one order's or credit note's discount rate (percent; '' or 0 = none):
+// every line, the GST and the total are re-counted. Unpaid / unused only.
+export function updateInflowOrderDiscount(id, discountPercent) {
+  return request({ url: `/inflow/salesorders/${id}/discount`, method: 'put', data: { discountPercent } })
+}
 export function updateInflowPaymentTerms(id, paymentTermDays) {
   return request({ url: `/inflow/salesorders/${id}/payment-terms`, method: 'put', data: { paymentTermDays } })
 }
@@ -147,16 +152,25 @@ export function deleteInflowVendor(id) {
 // from. { displayName, email, host, port, sslMode: 'explicit' | 'implicit',
 // username, password } — a blank password keeps the saved one; the password
 // never comes back (the vendor's `mail` carries hasPassword).
-export function saveInflowVendorEmail(id, data) {
-  return request({ url: `/inflow/vendors/${id}/email`, method: 'put', data })
+//
+// The vendor's settings are the default every user sends from. `user` (a
+// username) = that user's own mailbox for the vendor instead (2026-12-31);
+// the answers then also carry `userMails`, the vendor's list of those.
+const mailUser = user => (user ? { user } : undefined)
+export function saveInflowVendorEmail(id, data, user) {
+  return request({ url: `/inflow/vendors/${id}/email`, method: 'put', data, params: mailUser(user) })
+}
+// The staff who can email invoices: { users: [{ username, user, email }], me }
+export function listInflowMailUsers() {
+  return request({ url: '/inflow/mail-users', method: 'get' })
 }
 // {} signs in to the mail server and sends nothing; { to } sends a test email.
 // Answers { ok, message, mail } either way.
-export function testInflowVendorEmail(id, data) {
-  return request({ url: `/inflow/vendors/${id}/email/test`, method: 'post', data: data || {}, timeout: 90000 })
+export function testInflowVendorEmail(id, data, user) {
+  return request({ url: `/inflow/vendors/${id}/email/test`, method: 'post', data: data || {}, params: mailUser(user), timeout: 90000 })
 }
-export function deleteInflowVendorEmail(id) {
-  return request({ url: `/inflow/vendors/${id}/email`, method: 'delete' })
+export function deleteInflowVendorEmail(id, user) {
+  return request({ url: `/inflow/vendors/${id}/email`, method: 'delete', params: mailUser(user) })
 }
 // Email Invoice: what the dialog starts with (from, to, subject, body, fileName,
 // source: 'inflow' | 'generated', log), then the send — { to, cc, subject, body,
