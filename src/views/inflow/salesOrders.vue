@@ -201,7 +201,7 @@
                         <el-descriptions-item v-if="detail.status !== 'credit'" label="Payment terms">
                             <span v-if="detail.paymentTermDays" class="io-cust-val io-terms-val">{{ detail.paymentTermDays }} days</span>
                             <span v-else class="io-count io-terms-val">—</span>
-                            <el-dropdown v-if="canCreate" trigger="click" class="io-terms-dd" @command="setPaymentTerms">
+                            <el-dropdown v-if="canCreate && !detail.linesEditable" trigger="click" class="io-terms-dd" @command="setPaymentTerms">
                                 <el-link type="primary" :underline="false" class="io-disp-more" :disabled="termsSaving">{{ detail.paymentTermDays ? 'Change' : 'Set' }}</el-link>
                                 <el-dropdown-menu slot="dropdown">
                                     <el-dropdown-item v-for="d in termDays" :key="d" :command="d" :disabled="detail.paymentTermDays === d">{{ d }} days</el-dropdown-item>
@@ -214,7 +214,7 @@
                             <span v-if="detail.discountPercent" class="io-cust-val io-terms-val">{{ detail.discountPercent }}%</span>
                             <span v-else-if="detailDiscounted" class="io-cust-val io-terms-val">Per line</span>
                             <span v-else class="io-count io-terms-val">—</span>
-                            <el-link v-if="canChangeDiscount" type="primary" :underline="false" class="io-disp-more" :disabled="discSaving" @click="editDiscount">{{ detailDiscounted ? 'Change' : 'Set' }}</el-link>
+                            <el-link v-if="canChangeDiscount && !detail.linesEditable" type="primary" :underline="false" class="io-disp-more" :disabled="discSaving" @click="editDiscount">{{ detailDiscounted ? 'Change' : 'Set' }}</el-link>
                         </el-descriptions-item>
                         <el-descriptions-item v-if="detailEmails.length" label="Emailed" :span="6">
                             <div v-for="(l, i) in detailEmails" :key="i" class="io-mail-row">
@@ -236,7 +236,7 @@
                         <el-button v-if="canMatchDispatched" type="text" size="mini" icon="el-icon-refresh" class="io-price-btn io-match-btn"
                             :loading="matchLoading" @click="openMatchDispatched">Update order to dispatched</el-button>
                         <!-- an unpaid order from InFlow: its line prices only (2026-12-18) -->
-                        <el-button v-else-if="canCreate && canEditPrices" type="text" size="mini"
+                        <el-button v-else-if="canCreate && canEditPrices && !detail.linesEditable" type="text" size="mini"
                             icon="el-icon-edit" class="io-price-btn" @click="openPriceEdit">Edit prices</el-button>
                         <el-tooltip v-else-if="detail.source === 'upload' && detail.linesLockReason" placement="top" :content="detail.linesLockReason">
                             <span class="io-lock-hint"><i class="el-icon-lock" /> Lines locked</span>
@@ -1942,7 +1942,9 @@ export default {
         closeDetail() { this.detailVisible = false },
         onOrderEdited(r) {
             const o = this.detail
-            if (r && r.changed === false) {
+            if (r && r.termsOnly) {
+                this.$message.success(r.paymentTermDays ? `Payment terms: ${r.paymentTermDays} days` : 'Payment terms removed')
+            } else if (r && r.changed === false) {
                 this.$message.info('Nothing changed')
             } else if (r) {
                 const bits = [`Order saved — total ${this.money(r.totalAmount)}`]

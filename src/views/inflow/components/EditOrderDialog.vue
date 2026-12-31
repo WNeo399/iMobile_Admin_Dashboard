@@ -98,7 +98,13 @@
             </div>
 
             <div class="eo-foot">
-                <div class="eo-foot-left" />
+                <!-- the order's payment terms (user 2026-12-31: changed here, not in the order window) -->
+                <div class="eo-foot-left">
+                    <span class="eo-terms-label">Payment terms</span>
+                    <el-select v-model="terms" size="mini" clearable placeholder="No payment terms" class="eo-terms">
+                        <el-option v-for="d in termDays" :key="d" :label="d + ' days'" :value="d" />
+                    </el-select>
+                </div>
                 <div class="eo-totals">
                     <!-- one rate for every line; each line's own is in its Disc % box -->
                     <div class="eo-tot-row">
@@ -142,8 +148,8 @@
 </template>
 
 <script>
-import { updateInflowOrderLines, getInflowCustomerPrices } from '@/api/inflow'
-import { editRow, rowBlank, rowHasName, rowError, rowState, rowSub, rowNet, commonRate, ratesMixed, setAllRates, rowPrice, qtyBad, priceBad, lineNum, round2, linesPayload, totalsOf, shipNum, shipBad, shipText, discNum, discBad, discText, qtyFloor } from '@/utils/inflowOrderLines'
+import { updateInflowOrderLines, updateInflowPaymentTerms, getInflowCustomerPrices } from '@/api/inflow'
+import { editRow, rowBlank, rowHasName, rowError, rowState, rowSub, rowNet, commonRate, ratesMixed, setAllRates, rowPrice, qtyBad, priceBad, lineNum, round2, linesPayload, totalsOf, shipNum, shipBad, shipText, discNum, discBad, discText, qtyFloor, PAYMENT_TERM_DAYS } from '@/utils/inflowOrderLines'
 import QtyStepper from './QtyStepper'
 
 export default {
@@ -165,7 +171,8 @@ export default {
     },
     data() {
         return {
-            rows: [], removed: [], includeTax: true, taxWas: true, shipping: '', discount: '', saving: false
+            rows: [], removed: [], includeTax: true, taxWas: true, shipping: '', discount: '', saving: false,
+            termDays: PAYMENT_TERM_DAYS, terms: '', termsWas: ''
         }
     },
     watch: {
@@ -195,9 +202,12 @@ export default {
         badRows() { return this.rows.filter(r => rowError(r)).length },
         added() { return this.liveRows.filter(r => !r.from).length },
         changedRows() { return this.liveRows.filter(r => rowState(r) === 'changed').length },
-        dirty() {
+        termsChanged() { return (this.terms || '') !== this.termsWas },
+        // something of the lines / totals changed (the payment terms are saved on their own)
+        linesDirty() {
             return !!(this.added || this.changedRows || this.removed.length || this.includeTax !== this.taxWas || this.shipChanged || this.discChanged)
         },
+        dirty() { return this.linesDirty || this.termsChanged },
         canSave() { return !!this.order && !this.saving && this.liveRows.length > 0 && !this.badRows && !this.shipWrong && !this.discWrong && this.dirty },
         changeNote() {
             if (this.badRows) return `${this.badRows} line${this.badRows === 1 ? ' needs' : 's need'} fixing`
@@ -207,6 +217,7 @@ export default {
             if (this.removed.length) bits.push(`${this.removed.length} removed`)
             if (this.shipChanged) bits.push('shipping changed')
             if (this.discChanged) bits.push('discount changed')
+            if (this.termsChanged) bits.push('payment terms changed')
             return bits.length ? bits.join(' · ') : 'No changes yet'
         },
         removedNames() {
@@ -226,6 +237,7 @@ export default {
             this.shipping = shipText(o.shippingCost)
             this.includeTax = this.taxWas = Number(o.tax) !== 0 || !(Number(o.subtotal) + shipNum(o.shippingCost))
             this.saving = false
+            this.terms = this.termsWas = PAYMENT_TERM_DAYS.indexOf(Number(o.paymentTermDays)) !== -1 ? Number(o.paymentTermDays) : ''
             if (this.matchDispatched) this.applyDispatched()
             this.$nextTick(() => this.fitBoxes())
         },
@@ -344,6 +356,17 @@ export default {
             if (!o || !this.canSave) return
             this.saving = true
             try {
+                // the terms first: they don't touch the order's change stamp
+                if (this.termsChanged) {
+                    const t = await updateInflowPaymentTerms(o._id, this.terms || '')
+                    if (!t || t.success === false) throw new Error((t && t.message) || 'Failed')
+                    this.termsWas = this.terms || ''
+                    if (!this.linesDirty) {
+                        this.$emit('saved', { termsOnly: true, paymentTermDays: t.paymentTermDays || null })
+                        this.$emit('update:visible', false)
+                        return
+                    }
+                }
                 const r = await updateInflowOrderLines(o._id, {
                     updatedAt: o.updatedAt,
                     lines: linesPayload(this.rows),
@@ -404,6 +427,8 @@ export default {
 .eo-undo { margin-left: 8px; font-size: 12px; vertical-align: baseline; }
 .eo-foot { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-top: 12px; }
 .eo-foot-left { flex: 1; min-width: 0; font-size: 13px; color: #606266; }
+.eo-terms-label { margin-right: 10px; }
+.eo-terms { width: 170px; }
 .eo-hint { margin-top: 6px; font-size: 12px; color: #909399; }
 .eo-totals { display: flex; flex-direction: column; align-items: flex-end; }
 .eo-tot-row {
